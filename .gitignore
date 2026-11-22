@@ -1,0 +1,7 @@
+# real passwords: never commit these (use the .example files as templates)
+firmware/DockLink_Bay/secrets.h
+server/.env
+# python + mac junk
+__pycache__/
+*.pyc
+.DS_Store

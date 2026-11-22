@@ -1,0 +1,68 @@
+# DockLink
+
+Smart docking bays for shared e-scooters and bikes. SOEN422 (Embedded Systems) final project, Fall 2026, by Samuel Richard and Talar Mustafa.
+
+The bays report what is happening (vehicle docked, removed, tamper) over MQTT, and a Python server makes every decision (who may unlock, when to lock, alarms). The web dashboard only sends requests to the server; it never commands a bay directly. Topics, JSON payloads, pins and the LoRa packet format are agreed in our Google Doc "DockLink: Milestones and Shared Interfaces". If code and doc disagree, fix one of them so they match.
+
+## What is where
+
+| Folder | What it is | Runs on |
+|---|---|---|
+| `firmware/DockLink_Bay/` | Bay firmware: state machine, sensors, latch, OLED. `link.cpp` is the Wi-Fi + MQTT version (bay1) | TTGO/LilyGO LoRa32 boards (Arduino IDE) |
+| `server/server.py` | The server: trip codes, trips, alarms, offline and low-battery rules | Any laptop with Python 3.9+ |
+| `server/fake_bay.py` | A pretend bay for testing the server and dashboard without hardware | Same laptop |
+
+## Broker
+
+EMQX Serverless (free tier): `s5d81001.ala.us-east-1.emqxsl.com`. TLS only.
+
+- Bays and server: MQTT over TLS, port 8883.
+- Dashboard (browser): secure WebSockets, `wss://s5d81001.ala.us-east-1.emqxsl.com:8084/mqtt`.
+- Users: `bay1`, `server`, `dashboard`. Passwords are in the shared Google Doc, never in this repo.
+- Root certificate: DigiCert Global Root G2 (`server/emqxsl-ca.crt`, also pasted in `link.cpp`). Browsers already trust it.
+
+## Running the server
+
+1. Install Python 3.9 or newer, then in the `server` folder: `pip install -r requirements.txt` (on a Mac: `pip3`).
+2. Copy `.env.example` to `.env` in the same folder and put the `server` password in it. `.env` is ignored by git.
+3. Run `python server.py` (or `python3`). It prints one line per thing it sees and does.
+
+**Only one server at a time.** It always connects with the client ID `docklink-server`, and the broker allows one connection per ID. If you start it while someone else's copy is running, theirs prints "another server took over" and stops. Tell each other before testing.
+
+Everything the server knows is in memory: restarting it forgets trips in progress, and bay info comes back with the next heartbeat (within 30 s).
+
+### Rules it applies
+
+- Unlock request `{"action":"unlock","code":"4821"}` on `dock/<id>/request`: allowed only if the code is in the table, that code has no trip in progress, and the bay is online and LOCKED. Otherwise the reply on `dock/<id>/reply` gives the reason ("invalid code", "bay is empty", "bay is offline", "bay is in alarm", ...).
+- Valid codes (in `TRIP_CODES` at the top of `server.py`): 4821, 1234, 7777, 2580.
+- REMOVED starts the trip. RELOCK_TIMEOUT (rider never took it) cancels it.
+- RETURN ends the oldest trip in progress and the server sends LOCK. The RETURN event doesn't say who is returning, so with two riders out the wrong trip can be closed. Known limitation, fine for the demo.
+- TAMPER: `alarm: true` in the bay's state and "ALARM: operator told" on the OLED. `{"action":"clear_alarm"}` makes the server send ALARM_OFF.
+- No message from a bay for 60 s: `online: false`.
+- Battery below 3.4 V: `low_battery: true`. Below 1.5 V counts as no battery plugged in (on USB the pin reads about 0.7 V), which is not low.
+- After every change the server publishes a retained `dock/<id>/state`, which is what the dashboard should display.
+
+## Testing without hardware: fake_bay.py
+
+With the server running, in a second terminal in the `server` folder:
+
+```
+python fake_bay.py          # pretends to be bay2
+python fake_bay.py bay1     # any bay id (not bay1 while the real bay1 is plugged in)
+```
+
+Then type what the rider does, one per line: `return`, `take`, `shake`, `battery 3.2`, `status`, `offline`, `online`, `quit`. It follows the same state machine and timings as the real firmware, and uses the same `.env`.
+
+A full rider cycle with the fake bay:
+
+1. `return` in fake_bay: the server answers LOCK, and the bay is now LOCKED.
+2. Send `{"action":"unlock","code":"4821"}` to `dock/bay2/request` (from the dashboard, or the EMQX console's MQTT Client page).
+3. `take` in fake_bay: the trip starts.
+4. `return`: the trip ends and the bay locks again.
+
+## Firmware
+
+- Arduino IDE board setting: "TTGO LoRa32-OLED", upload speed 115200. Libraries: PubSubClient, ArduinoJson, ESP32Servo, Adafruit SSD1306, Adafruit GFX, Adafruit LSM303 Accel (it asks for Adafruit Unified Sensor and BusIO).
+- Copy `secrets.example.h` to `secrets.h` and fill in the Wi-Fi and `bay1` password. `secrets.h` is ignored by git.
+- `config.h` holds the pins, `BAY_ID` and every tunable number. For bay2, change `BAY_ID` and the servo pin, and check the pin notes in the shared doc first (the boards may differ).
+- bay2 has no Wi-Fi, so it needs its own `link.cpp` that speaks LoRa (same four functions as `link.h`). The state machine doesn't change.
