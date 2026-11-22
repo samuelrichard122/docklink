@@ -8,7 +8,9 @@ The bays report what is happening (vehicle docked, removed, tamper) over MQTT, a
 
 | Folder | What it is | Runs on |
 |---|---|---|
-| `firmware/DockLink_Bay/` | Bay firmware: state machine, sensors, latch, OLED. `link.cpp` is the Wi-Fi + MQTT version (bay1) | TTGO/LilyGO LoRa32 boards (Arduino IDE) |
+| `firmware/DockLink_Bay/` | Bay firmware for both bays: state machine, sensors, latch, OLED. On bay1, `link.cpp` (Wi-Fi + MQTT) and `lora_bridge.cpp` (LoRa gateway for bay2) | TTGO/LilyGO LoRa32 boards (Arduino IDE) |
+| `firmware/tools/LoRa_TestSat/` | Test tool: a spare board pretending to be bay2 over LoRa, to test the gateway | Spare TTGO |
+| `LORA_PROTOCOL.md` | The bay2 ↔ gateway LoRa protocol: radio settings, pins, packets, ACK/retry rules, how to build bay2 | (spec) |
 | `server/server.py` | The server: trip codes, trips, alarms, offline and low-battery rules | Any laptop with Python 3.9+ |
 | `server/fake_bay.py` | A pretend bay for testing the server and dashboard without hardware | Same laptop |
 
@@ -51,7 +53,7 @@ python fake_bay.py          # pretends to be bay2
 python fake_bay.py bay1     # any bay id (not bay1 while the real bay1 is plugged in)
 ```
 
-Then type what the rider does, one per line: `return`, `take`, `shake`, `battery 3.2`, `status`, `offline`, `online`, `quit`. It follows the same state machine and timings as the real firmware, and uses the same `.env`.
+Then type what the rider does, one per line: `return`, `take`, `shake`, `battery 3.2`, `status`, `offline`, `online`, `quit`. It follows the same state machine and timings as the real firmware, and uses the same `.env`. Don't run `fake_bay.py bay2` while a real bay2 and the bay1 gateway are on: two "bay2"s would talk at once.
 
 A full rider cycle with the fake bay:
 
@@ -62,7 +64,7 @@ A full rider cycle with the fake bay:
 
 ## Firmware
 
-- Arduino IDE board setting: "TTGO LoRa32-OLED", upload speed 115200. Libraries: PubSubClient, ArduinoJson, ESP32Servo, Adafruit SSD1306, Adafruit GFX, Adafruit LSM303 Accel (it asks for Adafruit Unified Sensor and BusIO).
+- Arduino IDE board setting: "TTGO LoRa32-OLED", upload speed 115200. Libraries: PubSubClient, ArduinoJson, LoRa (by Sandeep Mistry), ESP32Servo, Adafruit SSD1306, Adafruit GFX, Adafruit LSM303 Accel (it asks for Adafruit Unified Sensor and BusIO).
 - Copy `secrets.example.h` to `secrets.h` and fill in the Wi-Fi and `bay1` password. `secrets.h` is ignored by git.
-- `config.h` holds the pins, `BAY_ID` and every tunable number. For bay2, change `BAY_ID` and the servo pin, and check the pin notes in the shared doc first (the boards may differ).
-- bay2 has no Wi-Fi, so it needs its own `link.cpp` that speaks LoRa (same four functions as `link.h`). The state machine doesn't change.
+- `config.h` holds the pins, `BAY_ID`, `IS_GATEWAY` and every tunable number. bay1: `IS_GATEWAY 1`. bay2: `BAY_ID "bay2"`, `IS_GATEWAY 0`, and the servo pin (13 on a V1.3 board; 33 is the LoRa chip's DIO1 there). Check the text on the back of the board: the LoRa pins differ between versions (see `LORA_PROTOCOL.md`).
+- bay2 has no Wi-Fi: it needs `link_lora.cpp` (same functions as `link.h`, over LoRa), built from `LORA_PROTOCOL.md`. With `IS_GATEWAY 0`, the MQTT `link.cpp` and `lora_bridge.cpp` compile to nothing, so the same folder builds both bays. bay2 doesn't need `secrets.h`.

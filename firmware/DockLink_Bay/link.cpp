@@ -1,6 +1,12 @@
 // link.cpp - mqtt version of the link (m4). bay1 only: talks to our emqx serverless broker over wifi + tls.
 // (we planned on hivemq cloud, but its free hosted plan is gone, so we moved to emqx serverless. same mqtt, same topics)
-// (bay2 has no wifi, so talar's bay keeps its own link.cpp that speaks lora instead. same 4 functions)
+// (bay2 has no wifi, so talar's bay uses a lora version of the link instead, link_lora.cpp. same 4 functions)
+// m6: bay1 is also the lora gateway. we subscribe to dock/+/cmd (every bay's commands): commands for bay1 go to
+// our own fsm like before, commands for any other bay get handed to the lora bridge (lora_bridge.cpp) to radio over.
+// and the bridge publishes bay2's packets through linkPublish()
+//
+// the whole file is wrapped in #if IS_GATEWAY (set in config.h), so the same sketch folder builds bay2 too:
+// with IS_GATEWAY 0 this file compiles to nothing and talar's link_lora.cpp takes over
 //
 // the big picture:
 //   uplink   = linkSendStatus / linkSendEvent build the same json as before and PUBLISH it
@@ -14,14 +20,17 @@
 // libraries: PubSubClient 2.8 (the mqtt part), ArduinoJson 7 (reading the cmd json).
 // WiFi.h and WiFiClientSecure.h come with the esp32 board package, nothing to install
 
+#include "config.h"            // first, because IS_GATEWAY lives in there
+#if IS_GATEWAY                 // everything below only exists on the gateway (bay1). the matching #endif is at the very bottom
+
 #include <WiFi.h>              // the esp32's wifi radio: join a network, check if we're connected
 #include <WiFiClientSecure.h>  // a tcp connection wrapped in tls (encrypted + checks the server's certificate)
 #include <PubSubClient.h>      // mqtt client: connect to the broker, publish, subscribe
 #include <ArduinoJson.h>       // parses the json in incoming commands
 #include "link.h"
-#include "config.h"
 #include "secrets.h"           // wifi + broker passwords. NOT shared, see secrets.example.h
 #include "bay_fsm.h"           // for fsmCommand(), where incoming commands get handed off
+#include "lora_bridge.h"       // m6: bridgeCommand(), for commands meant for bay2
 
 // ---------------- the broker's root certificate ----------------
 // this is how the bay knows it's talking to the real emqx broker and not some laptop on the same hotspot
@@ -188,8 +197,10 @@ static void tryMqttConnect() {
     // the bay acknowledges it, so a command can't get silently lost on the way down.
     // (side effect: a command could arrive twice. that's harmless here, the fsm ignores
     // UNLOCK when already UNLOCKED and so on)
-    mqtt.subscribe(topicCmd, 1);
-    Serial.printf("[link] subscribed to %s\n", topicCmd);
+    // m6: dock/+/cmd instead of dock/bay1/cmd. + = "any one level", so we also get dock/bay2/cmd
+    // and can relay it over lora (see onMqttMessage)
+    mqtt.subscribe("dock/+/cmd", 1);
+    Serial.println("[link] subscribed to dock/+/cmd (bay1's own commands + the ones we relay over lora)");
 
     // anything sent while offline got dropped (see publishJson), so tell the server where we're at now.
     // reusing the STATUS debug command means the fsm builds the status like always and resets its heartbeat timer
@@ -209,6 +220,24 @@ static void tryMqttConnect() {
 static void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   // %.*s = print exactly `length` characters from this pointer (because there's no '\0' to stop at)
   Serial.printf("DOWN %s %.*s\n", topic, (int)length, (const char*)payload);
+
+  // m6: whose command is it? the topic is "dock/<bay>/cmd", so the bay id sits between the 1st and 2nd '/'.
+  // strchr(text, c) = pointer to the first c in text (or NULL). sscanf would work too, this is easier to read
+  const char* idStart = strchr(topic, '/');                        // points at "/bay2/cmd"
+  const char* idEnd   = idStart ? strchr(idStart + 1, '/') : NULL;  // points at "/cmd"
+  if (!idStart || !idEnd) return;                                  // not a dock/<bay>/cmd topic, ignore it
+  String bayId = String(idStart + 1).substring(0, idEnd - idStart - 1);   // "bay2"
+
+  if (bayId != BAY_ID) {
+    // not for us: copy the json into a normal '\0'-terminated string and hand it to the lora bridge.
+    // (copy, because PubSubClient reuses the payload buffer as soon as we publish anything)
+    char json[200];
+    unsigned int n = length < sizeof(json) - 1 ? length : sizeof(json) - 1;   // cap it so it fits
+    memcpy(json, payload, n);   // memcpy(to, from, how many bytes)
+    json[n] = '\0';
+    bridgeCommand(bayId.c_str(), json);
+    return;
+  }
 
   // parse the json. JsonDocument (arduinojson 7) grows as needed, our commands are tiny
   JsonDocument doc;
@@ -253,6 +282,12 @@ void linkSendEvent(const char* event) {
   publishJson(topicEvent, json);
 }
 
+// m6: the lora bridge publishes bay2's packets through this (it doesn't own an mqtt client itself).
+// same as publishJson below: prints the UP line, then publishes if connected, otherwise drops it
+void linkPublish(const char* topic, const char* json) {
+  publishJson(topic, json);
+}
+
 // prints the same "UP ..." line as m3 (so the serial monitor still shows everything),
 // then publishes if we're connected. if we're not: dropped, like we decided. a lost status is replaced
 // by the next heartbeat, a lost TAMPER is resent every 5 s by the fsm, a lost RETURN times out after 10 s
@@ -290,3 +325,5 @@ static void pollSerial() {
     }
   }
 }
+
+#endif  // IS_GATEWAY

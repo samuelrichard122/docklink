@@ -13,7 +13,7 @@
 //   bay_fsm.*    the state machine (shared by both bays)
 //   link.*       talking to the server (serial now, mqtt in m4, lora on bay2)
 //
-// libraries (library manager): PubSubClient, ArduinoJson, ESP32Servo, Adafruit SSD1306, Adafruit GFX,
+// libraries (library manager): PubSubClient, ArduinoJson, LoRa (by Sandeep Mistry), ESP32Servo, Adafruit SSD1306, Adafruit GFX,
 //   Adafruit LSM303 Accel (+ Adafruit Unified Sensor and Adafruit BusIO, it asks for them)
 // board: "TTGO LoRa32-OLED", upload speed 115200 (921600 failed in lab 3).
 //   (not "Heltec WiFi LoRa 32(V2)": that setting assumes 8 mb of flash, my chip has 4 mb -> boot loop)
@@ -28,6 +28,9 @@
 #include "hardware.h"
 #include "link.h"
 #include "bay_fsm.h"
+#if IS_GATEWAY
+#include "lora_bridge.h"     // m6: bay1 relays bay2 over lora (gateway only)
+#endif
 
 // when each periodic job last ran (ms since boot). loop() compares these to millis() to know when to run again
 static unsigned long lastTickMs = 0;
@@ -48,6 +51,9 @@ void setup() {
 
   hwBegin();    // pins, both i2c buses, oled, accelerometer (hardware.cpp)
   linkBegin();  // start wifi + mqtt to the broker (link.cpp), doesn't wait for it
+#if IS_GATEWAY
+  bridgeBegin();  // m6: start the lora radio for bay2 (lora_bridge.cpp)
+#endif
   fsmBegin();   // start in AVAILABLE and send the first status (bay_fsm.cpp)
 }
 
@@ -60,6 +66,9 @@ void loop() {
   unsigned long now = millis();   // ms since the board started
 
   linkPoll();                     // wifi/mqtt upkeep + any command from mqtt or the serial monitor
+#if IS_GATEWAY
+  bridgePoll();                   // m6: lora packets from bay2 + commands waiting for it
+#endif
 
   if (now - lastTickMs >= TICK_MS) {
     lastTickMs = now;

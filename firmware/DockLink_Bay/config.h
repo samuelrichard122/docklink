@@ -1,5 +1,5 @@
 // config.h - everything i might want to change lives here
-// talar: this is the only file you should need to edit for bay2 (BAY_ID + calibration numbers)
+// talar: this is the only file you should need to edit for bay2 (BAY_ID, IS_GATEWAY 0, SERVO_PIN + calibration numbers)
 //
 // #pragma once = only include this file once per .cpp, even if several headers include it
 // (otherwise the compiler would see every constant twice and complain)
@@ -10,13 +10,17 @@
 // #define = a text replacement done before compiling: everywhere the code says BAY_ID, it becomes "bay1"
 #define BAY_ID "bay1"
 
+// m6: is this bay the gateway? 1 = bay1 (wifi + mqtt + relays bay2 over lora). 0 = bay2 (lora only).
+// it picks which files get compiled: link.cpp + lora_bridge.cpp for the gateway, link_lora.cpp for bay2
+#define IS_GATEWAY 1
+
 // ---------------- pins (matches the pin map in our shared doc) ----------------
-// my boards turned out to be a newer ttgo lora32 revision than the v1 i planned for (the screen is on 21/22).
+// my board is a ttgo lora32 V1.3 (says "LORA V1.3 20190614" on the back), not the v1 i planned for (screen on 21/22).
 // `const int` = a named number the code can't change. using names means changing a pin is a one-line edit
-const int SERVO_PIN   = 12;  // bay1 only: same pin as lab 3 so i never rewire. 12 is a boot pin, if uploads/boots fail unplug the servo signal first. bay2 uses 33
-const int BUTTON_PIN  = 23;  // return button, uses the esp32 internal pull-down (no resistor needed). on some board revisions 23 is the lora chip's reset -> check before m6
+const int SERVO_PIN   = 12;  // bay1 only: same pin as lab 3 so i never rewire. 12 is a boot pin, if uploads/boots fail unplug the servo signal first. bay2 uses 33, BUT on a V1.3 board 33 is the lora chip's DIO1 -> bay2 should use 13 if it's also a V1.3
+const int BUTTON_PIN  = 23;  // return button, uses the esp32 internal pull-down (no resistor needed). fine on my V1.3 (its lora reset is 14). on a T3 V1.6 board 23 IS the lora reset -> move the button off 23 there
 const int IR_PIN      = 34;  // adc1, input only. adc1 keeps working with wifi on, adc2 doesn't (the wifi radio uses adc2)
-const int BATTERY_PIN = 35;  // adc1, middle of the 10k/10k voltage divider
+const int BATTERY_PIN = 35;  // adc1, middle of the 10k/10k voltage divider. (the V1.3 also has its own divider on 35 for the battery connector)
 const int BUZZER_PIN  = 25;
 
 // two separate i2c buses, so nothing on the breadboard has to move:
@@ -71,3 +75,30 @@ const int MQTT_PORT = 8883;                      // mqtt over tls. 1883 would be
 const unsigned long WIFI_RETRY_MS = 15000;       // no wifi for this long -> kick the radio and try joining again
 const unsigned long MQTT_RETRY_MS = 5000;        // wifi up but broker not connected -> one connect attempt this often
 const int TLS_TIMEOUT_S = 5;                     // SECONDS (not ms!): longest one connect attempt can freeze the bay
+
+// ---------------- lora (m6) ----------------
+// pins of the sx1276 lora chip, soldered on the board (from lilygo's pin table for the LoRa32 V1.3).
+// a T3 V1.6 board is the same except LORA_RST_PIN = 23
+const int LORA_SCK_PIN  = 5;
+const int LORA_MISO_PIN = 19;
+const int LORA_MOSI_PIN = 27;
+const int LORA_CS_PIN   = 18;
+const int LORA_RST_PIN  = 14;   // don't connect anything else to 14 (it's on the header but the lora chip uses it)
+const int LORA_DIO0_PIN = 26;   // the chip raises this when a packet arrived / finished sending
+
+// radio settings. BOTH bays must use exactly these, or they can't hear each other at all (see the shared doc)
+const long LORA_FREQ_HZ    = 915E6;   // 915 MHz, the lora band allowed in canada/us
+const int  LORA_SF         = 7;       // spreading factor: 7 = fastest (~0.1 s per packet), shortest range. plenty for one room
+const long LORA_BW_HZ      = 125E3;   // bandwidth 125 kHz
+const int  LORA_CR         = 5;       // coding rate 4/5 (extra error-correction bits)
+const int  LORA_SYNC_WORD  = 0x12;    // "private network". lorawan uses 0x34, so we never mix with ttn traffic
+const int  LORA_TX_POWER   = 17;      // dBm
+
+// reliable delivery (same numbers on both sides)
+const unsigned long LORA_ACK_TIMEOUT_MS = 1000;   // wait this long for an ACK...
+const int LORA_RETRIES = 3;                       // ...then resend, up to 3 more times (4 sends max), then give up
+const int LORA_QUEUE_LEN = 4;                     // gateway: commands waiting for bay2 (the server sends LOCK + MSG back to back)
+
+// the button and the lora reset can't share a pin (they do on a T3 V1.6 if nobody moves the button).
+// static_assert = the compiler checks this and refuses to build with this message if it's false
+static_assert(BUTTON_PIN != LORA_RST_PIN, "BUTTON_PIN is the lora chip's reset pin on this board, move the button");
