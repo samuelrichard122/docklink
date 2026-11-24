@@ -4,10 +4,10 @@
 //
 // every packet is plain text: bayId|type|seq|body      e.g.  bay2|EV|5|{"event":"RETURN"}
 //   uplink   ST  = status heartbeat, same json as dock/<id>/status. fire and forget (the next one replaces a lost one)
-//            EV  = event, same json as dock/<id>/event. the gateway ACKs it; no ACK within 1 s -> resend,
+//            EV  = event, same json as dock/<id>/event. the gateway ACKs it; no ACK within ~1 s -> resend,
 //                  up to 3 resends (4 sends max), then give up. events queue up so none is lost while one is in the air
 //   downlink CMD = command, same json as dock/<id>/cmd. we ACK right away, drop duplicates (same seq as the last
-//                  one we handled = our ACK got lost and the gateway resent it), then hand it to fsmCommand()
+//                  one we handled, within 10 s = our ACK got lost and the gateway resent it), then hand it to fsmCommand()
 //   ACK          = "bay2|ACK|<seq>|", empty body, seq = the packet being acknowledged
 // bay2 numbers its ST and EV packets with one counter (0-255, wraps). the gateway numbers its CMD packets.
 //
@@ -40,9 +40,12 @@ static String inFlightPacket;    // whole packet text, so a resend is exactly th
 static uint8_t inFlightSeq = 0;
 static int sends = 0;
 static unsigned long lastSendMs = 0;
+static unsigned long retryWaitMs = LORA_ACK_TIMEOUT_MS;   // this event's ack timeout: 1 s + a random bit (see config.h)
 
-// duplicate filter for commands: the last CMD seq we acted on. -1 = none yet
+// duplicate filter for commands: the last CMD seq we acted on (-1 = none yet) and when.
+// same seq within LORA_DUP_WINDOW_MS = the gateway resent it; later = the gateway rebooted and reused the number
 static int lastCmdSeq = -1;
+static unsigned long lastCmdMs = 0;
 
 static String rxLine;            // serial input
 
@@ -57,6 +60,14 @@ static void sendPacket(const String& packet) {
   LoRa.print(packet);
   LoRa.endPacket();
   Serial.printf("[lora] -> %s\n", packet.c_str());
+}
+
+// send (or resend) the event in the air and start its ack timer.
+// random(n) = 0 to n-1, so each wait is 1000-1199 ms. stops us and the gateway retrying in lockstep
+static void sendInFlight() {
+  sendPacket(inFlightPacket);
+  lastSendMs = millis();
+  retryWaitMs = LORA_ACK_TIMEOUT_MS + random(LORA_RETRY_JITTER_MS);
 }
 
 static void sendAck(int seq) {
@@ -97,12 +108,11 @@ void linkPoll() {
   }
 
   // 2. event in the air but no ACK yet: resend the same packet, or give up after LORA_RETRIES resends
-  if (waitingAck && now - lastSendMs >= LORA_ACK_TIMEOUT_MS) {
+  if (waitingAck && now - lastSendMs >= retryWaitMs) {
     if (sends < 1 + LORA_RETRIES) {
       Serial.printf("[lora] no ACK for seq %d yet, resend %d of %d\n", inFlightSeq, sends, LORA_RETRIES);
-      sendPacket(inFlightPacket);
+      sendInFlight();
       sends++;
-      lastSendMs = millis();
     } else {
       Serial.printf("[lora] no ACK after %d sends, gave up on: %s\n", sends, inFlightPacket.c_str());
       waitingAck = false;   // same as the gateway: the fsm's own timeouts cover it (TAMPER repeats, RETURN times out)
@@ -115,9 +125,8 @@ void linkPoll() {
     inFlightPacket = String(BAY_ID) + "|EV|" + String(inFlightSeq) + "|" + evQueue[qHead];
     qHead = (qHead + 1) % LORA_QUEUE_LEN;
     qCount--;
-    sendPacket(inFlightPacket);
+    sendInFlight();
     sends = 1;
-    lastSendMs = millis();
     waitingAck = true;
   }
 }
@@ -182,11 +191,16 @@ static void handlePacket(const String& packet, int rssi) {
 
   } else if (type == "CMD") {
     sendAck(seq);   // ACK first, always, even a duplicate: a duplicate means our last ACK got lost
-    if (seq == lastCmdSeq) {
+    if (seq == lastCmdSeq && millis() - lastCmdMs < LORA_DUP_WINDOW_MS) {
       Serial.printf("[lora] duplicate CMD seq %d, ACKed again but not acted on\n", seq);
       return;
     }
+    if (seq == lastCmdSeq) {
+      // same number but long after: the gateway rebooted and its counter started over. it's a new command
+      Serial.printf("[lora] CMD seq %d again but %lu s later, treating it as new\n", seq, (millis() - lastCmdMs) / 1000);
+    }
     lastCmdSeq = seq;
+    lastCmdMs = millis();
 
     JsonDocument doc;
     if (deserializeJson(doc, body)) {
