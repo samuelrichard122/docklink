@@ -4,6 +4,7 @@
 //
 // every packet is plain text: bayId|type|seq|body      e.g.  bay2|EV|5|{"event":"RETURN"}
 //   uplink   ST  = status heartbeat, same json as dock/<id>/status. fire and forget (the next one replaces a lost one)
+//   (we never start a ST or EV less than 200 ms after our previous packet, so the gateway is listening again)
 //            EV  = event, same json as dock/<id>/event. the gateway ACKs it; no ACK within ~1 s -> resend,
 //                  up to 3 resends (4 sends max), then give up. events queue up so none is lost while one is in the air
 //   downlink CMD = command, same json as dock/<id>/cmd. we ACK right away, drop duplicates (same seq as the last
@@ -42,6 +43,14 @@ static int sends = 0;
 static unsigned long lastSendMs = 0;
 static unsigned long retryWaitMs = LORA_ACK_TIMEOUT_MS;   // this event's ack timeout: 1 s + a random bit (see config.h)
 
+// spacing between our own packets (see LORA_MIN_TX_GAP_MS in config.h): when we last transmitted anything
+static unsigned long lastTxMs = 0;
+
+// a status waiting for the gap to pass. only the newest one matters (it describes the bay right now),
+// so a second status before the first went out just replaces it
+static bool stPending = false;
+static String pendingStJson;
+
 // duplicate filter for commands: the last CMD seq we acted on (-1 = none yet) and when.
 // same seq within LORA_DUP_WINDOW_MS = the gateway resent it; later = the gateway rebooted and reused the number
 static int lastCmdSeq = -1;
@@ -59,7 +68,20 @@ static void sendPacket(const String& packet) {
   LoRa.beginPacket();
   LoRa.print(packet);
   LoRa.endPacket();
+  lastTxMs = millis();   // ACKs count too: what follows an ACK is exactly what the gateway was missing
   Serial.printf("[lora] -> %s\n", packet.c_str());
+}
+
+// true once enough time passed since our last packet that the gateway is listening again
+static bool gapPassed() {
+  return millis() - lastTxMs >= LORA_MIN_TX_GAP_MS;
+}
+
+// send the waiting status, if there is one and the gap has passed. the seq is picked now, at send time
+static void flushStatus() {
+  if (!stPending || !gapPassed()) return;
+  stPending = false;
+  sendPacket(String(BAY_ID) + "|ST|" + String(nextSeq++) + "|" + pendingStJson);
 }
 
 // send (or resend) the event in the air and start its ack timer.
@@ -107,8 +129,12 @@ void linkPoll() {
     handlePacket(packet, LoRa.packetRssi());
   }
 
-  // 2. event in the air but no ACK yet: resend the same packet, or give up after LORA_RETRIES resends
-  if (waitingAck && now - lastSendMs >= retryWaitMs) {
+  // 2. a status waiting for the gap? it goes first: it's what the dashboard shows
+  flushStatus();
+
+  // 3. event in the air but no ACK yet: resend the same packet, or give up after LORA_RETRIES resends.
+  // && gapPassed() = if we just sent something, the resend waits a few more ms (it's never more than 200)
+  if (waitingAck && now - lastSendMs >= retryWaitMs && gapPassed()) {
     if (sends < 1 + LORA_RETRIES) {
       Serial.printf("[lora] no ACK for seq %d yet, resend %d of %d\n", inFlightSeq, sends, LORA_RETRIES);
       sendInFlight();
@@ -119,8 +145,9 @@ void linkPoll() {
     }
   }
 
-  // 3. nothing in the air and an event waiting: send the oldest one
-  if (!waitingAck && qCount > 0) {
+  // 4. nothing in the air and an event waiting: send the oldest one, once the gap has passed
+  // (e.g. TAMPER right after the ALARM status: before, the two went out back to back and the first TAMPER got lost)
+  if (!waitingAck && qCount > 0 && gapPassed()) {
     inFlightSeq = nextSeq++;
     inFlightPacket = String(BAY_ID) + "|EV|" + String(inFlightSeq) + "|" + evQueue[qHead];
     qHead = (qHead + 1) % LORA_QUEUE_LEN;
@@ -137,8 +164,11 @@ void linkSendStatus(const char* state, bool occupied, float batteryV) {
            state, occupied ? "true" : "false", batteryV);
   Serial.printf("UP   dock/%s/status %s\n", BAY_ID, json);
   if (!radioOk) return;
-  // ST is never ACKed or retried, so it goes out right away, even while an EV waits for its ACK
-  sendPacket(String(BAY_ID) + "|ST|" + String(nextSeq++) + "|" + json);
+  // ST is never ACKed or retried. it goes out right away if we've been quiet for 200 ms, otherwise
+  // linkPoll() sends it once the gap has passed (a newer status before then replaces this one)
+  pendingStJson = json;
+  stPending = true;
+  flushStatus();
 }
 
 void linkSendEvent(const char* event) {
@@ -154,7 +184,7 @@ void linkSendEvent(const char* event) {
   }
   evQueue[(qHead + qCount) % LORA_QUEUE_LEN] = json;
   qCount++;
-  // linkPoll() sends it as soon as nothing else is waiting for an ACK
+  // linkPoll() sends it as soon as nothing else is waiting for an ACK and the 200 ms gap has passed
 }
 
 void linkPublish(const char*, const char*) {}   // gateway only, never called on bay2
