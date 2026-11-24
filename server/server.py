@@ -268,9 +268,12 @@ def on_request(bay_id, data):
     elif action == "clear_alarm":
         b = bays.get(bay_id)
         if b is None or not b["alarm"]:
+            # log refusals too, so a "nothing happened" in the dashboard always shows up here (nov 24 lesson)
+            log(f"clear alarm on {bay_id} refused: no alarm on this bay")
             reply(bay_id, {"action": "clear_alarm", "ok": False, "reason": "no alarm on this bay"})
             return
         if not b["online"]:
+            log(f"clear alarm on {bay_id} refused: bay is offline")
             reply(bay_id, {"action": "clear_alarm", "ok": False, "reason": "bay is offline"})
             return
         log(f"operator cleared the alarm on {bay_id}")
@@ -279,6 +282,7 @@ def on_request(bay_id, data):
         reply(bay_id, {"action": "clear_alarm", "ok": True})
 
     else:
+        log(f"request on {bay_id} refused: unknown action {action!r}")
         reply(bay_id, {"action": action, "ok": False, "reason": "unknown action"})
 
 
