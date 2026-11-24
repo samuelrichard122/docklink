@@ -132,6 +132,22 @@ const unsigned long LORA_ACK_TIMEOUT_MS = 1000;   // wait this long for an ACK..
 const int LORA_RETRIES = 3;                       // ...then resend, up to 3 more times (4 sends max), then give up
 const int LORA_QUEUE_LEN = 4;                     // gateway: commands waiting for bay2 (the server sends LOCK + MSG back to back)
 
+// extra wait added to each ACK timeout, random between 0 and this. if both radios happen to be on the same
+// 1 s retry rhythm, their resends would keep landing on top of each other forever. a bit of randomness breaks that
+const unsigned long LORA_RETRY_JITTER_MS = 200;
+
+// duplicate filter: the same seq again only counts as a duplicate if it shows up within this long.
+// a real duplicate (our ACK got lost, they resent) always comes within ~4 s (4 sends, ~1 s apart).
+// later than that it's a NEW packet that happens to reuse the number, e.g. the other board rebooted and its
+// counter started over at 0 (that's what ate a LOCK on nov 24: bay1 was reflashed, bay2 wasn't)
+const unsigned long LORA_DUP_WINDOW_MS = 10000;
+
+// gateway: after bay2 ACKs a command, stay quiet this long before sending the next queued one.
+// bay2 sends its new status right after the ACK (e.g. LOCKED), and a lora radio can't listen while it's
+// talking, so sending the MSG immediately made us miss that status (dashboard waited ~30 s for the heartbeat).
+// one ST is ~60 bytes = ~0.1 s on air at SF7, so 300 ms leaves room
+const unsigned long LORA_GAP_AFTER_ACK_MS = 300;
+
 // the button and the lora reset can't share a pin (they do on a T3 V1.6 if nobody moves the button).
 // static_assert = the compiler checks this and refuses to build with this message if it's false
 static_assert(BUTTON_PIN != LORA_RST_PIN, "BUTTON_PIN is the lora chip's reset pin on this board, move the button");

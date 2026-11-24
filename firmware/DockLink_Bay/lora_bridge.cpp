@@ -11,8 +11,8 @@
 //   EV  -> ACK it right away, then publish on dock/bay2/event, unless we already handled that seq
 //          (bay2 resends when our ACK got lost, so the same EV can arrive twice)
 //   ACK -> bay2 got our command, we can send the next one
-// and the other way: a command for bay2 arrives on mqtt -> queue it -> send it as CMD -> wait 1 s for the ACK
-// -> resend up to 3 times -> give up. only one command in the air at a time (lora is half-duplex: a radio
+// and the other way: a command for bay2 arrives on mqtt -> queue it -> send it as CMD -> wait ~1 s for the ACK
+// -> resend up to 3 times -> give up. after an ACK we wait 300 ms before the next command so bay2's status gets through. only one command in the air at a time (lora is half-duplex: a radio
 // can either talk or listen, never both)
 //
 // the full rules are in LORA_PROTOCOL.md (and the shared doc), that's what talar builds bay2 against.
@@ -46,26 +46,30 @@ static String inFlightPacket;    // the whole packet text, so a resend is exactl
 static uint8_t inFlightSeq = 0;
 static int sends = 0;            // how many times this packet went out so far
 static unsigned long lastSendMs = 0;
+static unsigned long retryWaitMs = LORA_ACK_TIMEOUT_MS;   // this packet's ack timeout: 1 s + a random bit (see config.h)
+static unsigned long lastAckMs = 0;   // when bay2 last ACKed a command. the next one waits LORA_GAP_AFTER_ACK_MS after it
 static uint8_t nextCmdSeq = 0;   // uint8_t goes 255 -> 0 by itself (it can't hold 256), so the wrap is free
 
 // ---------------- duplicate filter ----------------
-// the last EV seq we handled from each satellite. -1 = nothing yet.
+// the last EV seq we handled from each satellite (-1 = nothing yet), and when we handled it.
+// the time matters: same seq within LORA_DUP_WINDOW_MS = a resend, later = bay2 rebooted and reused the number.
 // only bay2 exists, but 4 slots means a bay3 would just work
 struct SeenSeq {
   String bay;
   int lastEvSeq;
+  unsigned long lastEvMs;
 };
 static SeenSeq seen[4];
 static int seenCount = 0;
 
-static int* lastEvSeqFor(const String& bay) {
-  // returns a pointer to that bay's "last EV seq" so the caller can read AND change it
+static SeenSeq* seenFor(const String& bay) {
+  // returns a pointer to that bay's slot so the caller can read AND change it
   for (int i = 0; i < seenCount; i++) {
-    if (seen[i].bay == bay) return &seen[i].lastEvSeq;
+    if (seen[i].bay == bay) return &seen[i];
   }
   if (seenCount < 4) {
-    seen[seenCount] = { bay, -1 };   // first packet from this bay
-    return &seen[seenCount++].lastEvSeq;
+    seen[seenCount] = { bay, -1, 0 };   // first packet from this bay
+    return &seen[seenCount++];
   }
   return nullptr;   // table full (5+ satellites), no duplicate filtering for this one
 }
@@ -79,6 +83,14 @@ static void sendPacket(const String& packet) {
   LoRa.print(packet);
   LoRa.endPacket();
   Serial.printf("[lora] -> %s\n", packet.c_str());
+}
+
+// send (or resend) the command in the air and start its ack timer.
+// random(n) = a random number from 0 to n-1, so each wait is 1000-1199 ms instead of exactly 1000 every time
+static void sendInFlight() {
+  sendPacket(inFlightPacket);
+  lastSendMs = millis();
+  retryWaitMs = LORA_ACK_TIMEOUT_MS + random(LORA_RETRY_JITTER_MS);
 }
 
 static void sendAck(const String& bay, int seq) {
@@ -115,17 +127,27 @@ static void handlePacket(const String& packet, int rssi) {
 
   } else if (type == "EV") {
     sendAck(bay, seq);   // ACK first, ALWAYS, even for a duplicate: a duplicate means our last ACK got lost
-    int* last = lastEvSeqFor(bay);
-    if (last && *last == seq) {   // *last = the value the pointer points at
+    SeenSeq* s = seenFor(bay);
+    // s->x = "the x field of the slot s points at". same seq AND recent = a resend, skip it
+    if (s && s->lastEvSeq == seq && millis() - s->lastEvMs < LORA_DUP_WINDOW_MS) {
       Serial.printf("[lora] duplicate EV seq %d from %s, ACKed again but not published\n", seq, bay.c_str());
       return;
     }
-    if (last) *last = seq;
+    if (s && s->lastEvSeq == seq) {
+      // same number but long after: bay2 must have rebooted and its counter came back around. it's new
+      Serial.printf("[lora] EV seq %d from %s again but %lu s later, treating it as new\n",
+                    seq, bay.c_str(), (millis() - s->lastEvMs) / 1000);
+    }
+    if (s) {
+      s->lastEvSeq = seq;
+      s->lastEvMs = millis();
+    }
     if (body.startsWith("{")) linkPublish(("dock/" + bay + "/event").c_str(), body.c_str());
 
   } else if (type == "ACK") {
     if (waitingAck && bay == inFlightBay && seq == inFlightSeq) {
-      waitingAck = false;   // delivered, the queue can move on
+      waitingAck = false;   // delivered, the queue can move on (after a short gap, see bridgePoll)
+      lastAckMs = millis();
       Serial.printf("[lora] %s ACKed CMD seq %d (after %d send%s)\n", bay.c_str(), seq, sends, sends == 1 ? "" : "s");
     }
     // an ACK for something we're not waiting on = a late duplicate ACK, nothing to do
@@ -190,11 +212,10 @@ void bridgePoll() {
   }
 
   // 2. command in the air but no ACK yet: resend, or give up after LORA_RETRIES resends
-  if (waitingAck && now - lastSendMs >= LORA_ACK_TIMEOUT_MS) {
+  if (waitingAck && now - lastSendMs >= retryWaitMs) {
     if (sends < 1 + LORA_RETRIES) {
-      sendPacket(inFlightPacket);
+      sendInFlight();
       sends++;
-      lastSendMs = millis();
     } else {
       Serial.printf("[lora] no ACK from %s after %d sends, gave up on: %s\n",
                     inFlightBay.c_str(), sends, inFlightPacket.c_str());
@@ -202,17 +223,18 @@ void bridgePoll() {
     }
   }
 
-  // 3. nothing in the air and something queued: send the oldest command
-  if (!waitingAck && qCount > 0) {
+  // 3. nothing in the air and something queued: send the oldest command,
+  // but not right after an ACK: bay2 is probably sending its new status right then, give it the air first.
+  // millis() (not now) because handlePacket above may have just set lastAckMs, after now was read
+  if (!waitingAck && qCount > 0 && millis() - lastAckMs >= LORA_GAP_AFTER_ACK_MS) {
     QueuedCmd& c = queue[qHead];   // & = work on the queue slot itself, not a copy
     inFlightBay = c.bay;
     inFlightSeq = nextCmdSeq++;
     inFlightPacket = c.bay + "|CMD|" + String(inFlightSeq) + "|" + c.json;
     qHead = (qHead + 1) % LORA_QUEUE_LEN;
     qCount--;
-    sendPacket(inFlightPacket);
+    sendInFlight();
     sends = 1;
-    lastSendMs = millis();
     waitingAck = true;
   }
 }
