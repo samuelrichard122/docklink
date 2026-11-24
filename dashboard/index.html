@@ -324,6 +324,13 @@
   let view = "rider", selectedDock = null;
   let pendingUnlock = null;        // { id, timer }
   const clearing = new Set();
+  // one timer per dock with a clear request waiting for the server's reply. if no reply comes within
+  // REPLY_TIMEOUT_MS the button comes back, otherwise one lost reply left it stuck on "Clearing…" until a reload (nov 24)
+  const clearTimers = {};
+  function stopClearing(id) {
+    clearTimeout(clearTimers[id]); delete clearTimers[id];
+    clearing.delete(id);
+  }
   const feed = [];
   const cache = {};
 
@@ -506,7 +513,7 @@
         else showResult("bad", "We couldn't unlock this dock", riderReason(r.reason), "Try again");
       }
     } else if (r.action === "clear_alarm") {
-      clearing.delete(id);
+      stopClearing(id);
       addFeed(`Alarm at ${dockName(id)} ${r.ok ? "cleared" : "not cleared" + (r.reason ? " (" + r.reason + ")" : "")}.`);
       toast(r.ok ? `Alarm cleared at ${dockName(id)}` : `Couldn't clear the alarm at ${dockName(id)}`);
     }
@@ -590,6 +597,7 @@
     Object.keys(bays).forEach((k) => delete bays[k]);
     feed.length = 0; renderFeed(); Object.keys(cache).forEach((k) => delete cache[k]);
     if (pendingUnlock) { clearTimeout(pendingUnlock.timer); pendingUnlock = null; }
+    [...clearing].forEach(stopClearing);   // forget any clear still waiting, so the next sign-in starts clean
     resetRider();
     $("pass").value = ""; $("connectBtn").disabled = false; $("connectBtn").textContent = "Connect";
     $("app").classList.add("hidden"); $("signin").classList.remove("hidden");
@@ -705,7 +713,18 @@
 
   $("view-operator").addEventListener("click", (e) => {
     const c = e.target.closest("[data-clear]");
-    if (c) { const id = c.dataset.clear; clearing.add(id); renderOperator(); if (!send(id, { action: "clear_alarm" })) { clearing.delete(id); renderOperator(); } }
+    if (c) {
+      const id = c.dataset.clear;
+      clearing.add(id); renderOperator();
+      if (!send(id, { action: "clear_alarm" })) { stopClearing(id); renderOperator(); }
+      else clearTimers[id] = setTimeout(() => {
+        // no reply from the server: give the button back so the operator can try again
+        stopClearing(id);
+        tech(`  (no reply to clear_alarm for ${id} after ${REPLY_TIMEOUT_MS / 1000} s)`);
+        toast(`${dockName(id)} didn't answer. Please try again.`);
+        renderOperator();
+      }, REPLY_TIMEOUT_MS);
+    }
     const s = e.target.closest("[data-sim]");
     if (s) simulate(s.dataset.sim);
   });
