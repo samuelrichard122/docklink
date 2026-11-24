@@ -142,11 +142,17 @@ const unsigned long LORA_RETRY_JITTER_MS = 200;
 // counter started over at 0 (that's what ate a LOCK on nov 24: bay1 was reflashed, bay2 wasn't)
 const unsigned long LORA_DUP_WINDOW_MS = 10000;
 
-// gateway: after bay2 ACKs a command, stay quiet this long before sending the next queued one.
-// bay2 sends its new status right after the ACK (e.g. LOCKED), and a lora radio can't listen while it's
-// talking, so sending the MSG immediately made us miss that status (dashboard waited ~30 s for the heartbeat).
-// one ST is ~60 bytes = ~0.1 s on air at SF7, so 300 ms leaves room
-const unsigned long LORA_GAP_AFTER_ACK_MS = 300;
+// bay2: never start a packet less than this long after our previous one (ACKs excepted, they go right away).
+// after the gateway receives a packet its radio stops listening until its loop() calls parsePacket() again
+// (it's reading the packet, printing, doing mqtt...). a packet that starts in that gap is lost completely.
+// that's what ate bay2's LOCKED status on nov 24: sent ~ms after its ACK, the gateway never heard it,
+// and the dashboard waited ~30 s for the next heartbeat. 200 ms is plenty for the gateway to be listening again
+const unsigned long LORA_MIN_TX_GAP_MS = 200;
+
+// gateway: after bay2 ACKs a command, stay quiet this long before sending the next queued one,
+// so bay2's new status (which now starts ~200 ms after its ACK and takes ~0.12 s on air at SF7) gets the air.
+// was 300 ms, too tight once bay2 waits LORA_MIN_TX_GAP_MS before that status
+const unsigned long LORA_GAP_AFTER_ACK_MS = 500;
 
 // the button and the lora reset can't share a pin (they do on a T3 V1.6 if nobody moves the button).
 // static_assert = the compiler checks this and refuses to build with this message if it's false
