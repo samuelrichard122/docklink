@@ -1,0 +1,717 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DockLink</title>
+<!--
+  DockLink web app (Talar, T4 + T5).
+  Rider view: pick a dock, enter a trip code, unlock (publishes a request; the server decides).
+  Operator view: fleet overview, dock table, tamper alerts with "Clear alarm", activity feed.
+  MQTT: wss://<broker>:8084/mqtt as user "dashboard". Subscribes to dock/+/state (retained) and dock/+/reply,
+  publishes on dock/<id>/request. The access key (broker password) is typed in at sign-in, never stored in this file.
+  "Try the demo" runs with fake docks and no broker.
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&display=swap" rel="stylesheet">
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<style>
+  :root {
+    --bg: #f5f4f0; --surface: #ffffff; --ink: #15191f; --ink-2: #4a515c; --ink-3: #868c96;
+    --line: #e4e2dc; --line-2: #efede8;
+    --brand: #0d7a63; --brand-ink: #ffffff; --brand-soft: #e3f2ed; --brand-deep: #0a5e4c;
+    --amber: #a86a00; --amber-soft: #fbf0d9; --red: #c43d3d; --red-soft: #fbe6e4;
+    --blue: #2d5fc4; --blue-soft: #e5ecfa; --grey-soft: #eeede9;
+    --shadow: 0 1px 2px rgba(20,25,31,.05), 0 4px 16px rgba(20,25,31,.04);
+    --radius: 14px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #101316; --surface: #181c21; --ink: #eceef1; --ink-2: #b4bac3; --ink-3: #7d848e;
+      --line: #2a3038; --line-2: #22272d;
+      --brand: #3cbf9b; --brand-ink: #06231b; --brand-soft: #16332b; --brand-deep: #5fd3b2;
+      --amber: #e6ad3e; --amber-soft: #352a12; --red: #f07a72; --red-soft: #3a1e1c;
+      --blue: #84a8f0; --blue-soft: #1c2840; --grey-soft: #23282e;
+      --shadow: none;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--ink); font: 16px/1.5 "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+         -webkit-font-smoothing: antialiased; }
+  button { font: inherit; cursor: pointer; }
+  .hidden { display: none !important; }
+
+  /* ---------- brand ---------- */
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 19px; letter-spacing: -.01em; color: var(--ink); }
+  .brand svg { flex: none; }
+
+  /* ---------- sign-in ---------- */
+  .signin { min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; }
+  .signin-box { width: 100%; max-width: 400px; }
+  .signin-box .brand { margin-bottom: 36px; }
+  .signin h1 { font-size: 28px; line-height: 1.2; letter-spacing: -.02em; margin: 0 0 8px; }
+  .signin p.lead { color: var(--ink-2); margin: 0 0 28px; }
+  .field { margin-bottom: 16px; }
+  .field label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+  .field input { width: 100%; padding: 13px 14px; font: inherit; color: var(--ink); background: var(--surface);
+                 border: 1px solid var(--line); border-radius: 10px; outline: none; }
+  .field input:focus { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 13px 20px; border-radius: 10px;
+         border: 1px solid transparent; font-weight: 600; transition: background .15s, border-color .15s; }
+  .btn-primary { background: var(--brand); color: var(--brand-ink); }
+  .btn-primary:hover { background: var(--brand-deep); }
+  .btn-primary:disabled { opacity: .45; cursor: not-allowed; }
+  .btn-ghost { background: transparent; color: var(--ink); border-color: var(--line); }
+  .btn-ghost:hover { background: var(--grey-soft); }
+  .btn-block { width: 100%; }
+  .btn-sm { padding: 7px 12px; font-size: 14px; border-radius: 8px; }
+  .btn-danger { background: var(--red); color: #fff; }
+  .or { display: flex; align-items: center; gap: 12px; color: var(--ink-3); font-size: 13px; margin: 18px 0; }
+  .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  details.adv { margin: 4px 0 20px; font-size: 14px; color: var(--ink-2); }
+  details.adv summary { cursor: pointer; }
+  details.adv .field { margin-top: 12px; }
+  .form-error { color: var(--red); font-size: 14px; margin: -4px 0 14px; }
+
+  /* ---------- app shell ---------- */
+  .topbar { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 88%, transparent);
+            backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+  .topbar-inner { max-width: 1080px; margin: 0 auto; padding: 12px 16px; display: flex; align-items: center; gap: 20px; }
+  .tabs { display: flex; gap: 4px; background: var(--grey-soft); padding: 4px; border-radius: 10px; }
+  .tab { border: 0; background: transparent; color: var(--ink-2); padding: 7px 16px; border-radius: 7px; font-weight: 600; font-size: 15px; }
+  .tab[aria-selected="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+  .spacer { flex: 1; }
+  .live { display: flex; align-items: center; gap: 7px; font-size: 14px; color: var(--ink-2); white-space: nowrap; }
+  .live i { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); }
+  .live.on i { background: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
+  .live.demo i { background: var(--amber); }
+  .live.down i { background: var(--red); }
+  .linkbtn { border: 0; background: none; color: var(--ink-2); font-size: 14px; padding: 4px; text-decoration: underline; text-underline-offset: 3px; }
+  .demo-strip { background: var(--amber-soft); color: var(--amber); font-size: 14px; text-align: center; padding: 7px 16px; font-weight: 500; }
+
+  /* ---------- rider ---------- */
+  .rider { max-width: 460px; margin: 0 auto; padding: 40px 16px 64px; }
+  .rider h1 { font-size: 30px; letter-spacing: -.02em; line-height: 1.15; margin: 0 0 6px; }
+  .rider .sub { color: var(--ink-2); margin: 0 0 32px; }
+  .step-label { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); margin: 0 0 12px; }
+  .docks { display: grid; gap: 10px; margin-bottom: 32px; }
+  .dock-opt { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; padding: 16px; background: var(--surface);
+              border: 1.5px solid var(--line); border-radius: var(--radius); color: var(--ink); }
+  .dock-opt:hover:not(:disabled) { border-color: var(--ink-3); }
+  .dock-opt[aria-pressed="true"] { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
+  .dock-opt:disabled { cursor: not-allowed; opacity: .6; }
+  .dock-num { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; font-weight: 700; font-size: 18px;
+              background: var(--grey-soft); color: var(--ink); flex: none; }
+  .dock-opt[aria-pressed="true"] .dock-num { background: var(--brand); color: var(--brand-ink); }
+  .dock-opt .t { font-weight: 600; }
+  .dock-opt .s { font-size: 14px; color: var(--ink-2); display: flex; align-items: center; gap: 6px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; }
+  .dot.g { background: var(--brand); } .dot.a { background: var(--amber); } .dot.r { background: var(--red); } .dot.x { background: var(--ink-3); }
+  .radio { margin-left: auto; width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--line); flex: none; }
+  .dock-opt[aria-pressed="true"] .radio { border: 6px solid var(--brand); }
+  .code-row { display: flex; gap: 10px; margin-bottom: 10px; }
+  .digit { width: 100%; aspect-ratio: 1 / 1.1; max-width: 80px; text-align: center; font: 600 30px "DM Sans", sans-serif; color: var(--ink);
+           background: var(--surface); border: 1.5px solid var(--line); border-radius: 12px; outline: none; }
+  .digit:focus { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
+  .hint { font-size: 14px; color: var(--ink-3); margin: 0 0 28px; }
+  .empty-note { padding: 18px; border-radius: var(--radius); background: var(--grey-soft); color: var(--ink-2); font-size: 15px; }
+
+  .result { text-align: center; padding: 24px 0; }
+  .result .icon { width: 76px; height: 76px; border-radius: 50%; display: grid; place-items: center; margin: 0 auto 22px; }
+  .result.ok .icon { background: var(--brand-soft); color: var(--brand); }
+  .result.bad .icon { background: var(--red-soft); color: var(--red); }
+  .result.wait .icon { background: var(--grey-soft); color: var(--ink-2); }
+  .result h2 { font-size: 26px; letter-spacing: -.02em; margin: 0 0 8px; }
+  .result p { color: var(--ink-2); margin: 0 auto 28px; max-width: 340px; }
+  .spin { width: 30px; height: 30px; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--brand); animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ---------- operator ---------- */
+  .ops { max-width: 1080px; margin: 0 auto; padding: 32px 16px 64px; }
+  .ops-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; }
+  .ops-head h1 { font-size: 28px; letter-spacing: -.02em; margin: 0; }
+  .ops-head .sub { color: var(--ink-2); margin: 4px 0 0; font-size: 15px; }
+  .alert { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: 12px; background: var(--red-soft);
+           color: var(--ink); margin-bottom: 12px; border: 1px solid color-mix(in srgb, var(--red) 30%, transparent); }
+  .alert .ai { width: 36px; height: 36px; border-radius: 10px; background: var(--red); color: #fff; display: grid; place-items: center; flex: none; }
+  .alert b { display: block; }
+  .alert span { font-size: 14px; color: var(--ink-2); }
+  .alert .btn { margin-left: auto; flex: none; }
+  .summary { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--surface); border: 1px solid var(--line);
+             border-radius: var(--radius); margin: 12px 0 24px; box-shadow: var(--shadow); }
+  .summary > div { padding: 18px 20px; }
+  .summary > div + div { border-left: 1px solid var(--line-2); }
+  .summary .n { font-size: 30px; font-weight: 700; letter-spacing: -.02em; line-height: 1.1; }
+  .summary .l { font-size: 14px; color: var(--ink-2); }
+  .summary .n small { font-size: 16px; color: var(--ink-3); font-weight: 500; }
+
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); margin-bottom: 24px; }
+  .panel-h { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--line-2); }
+  .panel-h h2 { font-size: 17px; margin: 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  th { text-align: left; font-size: 13px; font-weight: 600; color: var(--ink-3); padding: 12px 20px; border-bottom: 1px solid var(--line-2); }
+  td { padding: 16px 20px; border-bottom: 1px solid var(--line-2); vertical-align: middle; }
+  tr:last-child td { border-bottom: 0; }
+  .dname { font-weight: 600; }
+  .dwhere { font-size: 13px; color: var(--ink-3); }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; padding: 4px 10px; border-radius: 999px; white-space: nowrap; }
+  .pill.g { background: var(--brand-soft); color: var(--brand); }
+  .pill.b { background: var(--blue-soft); color: var(--blue); }
+  .pill.a { background: var(--amber-soft); color: var(--amber); }
+  .pill.r { background: var(--red-soft); color: var(--red); }
+  .pill.x { background: var(--grey-soft); color: var(--ink-2); }
+  .conn { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; }
+  .batt { display: flex; align-items: center; gap: 10px; font-size: 14px; white-space: nowrap; }
+  th, td.ago { white-space: nowrap; }
+  .batt .bar { width: 64px; height: 8px; border-radius: 4px; background: var(--grey-soft); overflow: hidden; flex: none; }
+  .batt .bar i { display: block; height: 100%; background: var(--brand); border-radius: 4px; }
+  .batt.low .bar i { background: var(--amber); }
+  .batt.low { color: var(--amber); font-weight: 600; }
+  .muted { color: var(--ink-3); }
+
+  .feed { list-style: none; margin: 0; padding: 6px 0; max-height: 320px; overflow: auto; }
+  .feed li { display: flex; gap: 14px; padding: 10px 20px; font-size: 15px; }
+  .feed time { color: var(--ink-3); font-size: 13px; width: 64px; flex: none; padding-top: 2px; font-variant-numeric: tabular-nums; }
+  .feed .empty { color: var(--ink-3); }
+  .demo-ctl { display: flex; gap: 8px; flex-wrap: wrap; }
+  details.tech { margin-top: 8px; font-size: 14px; color: var(--ink-3); }
+  details.tech summary { cursor: pointer; }
+  details.tech pre { font: 12px/1.6 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto;
+                     background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-top: 10px; }
+
+  .toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); background: var(--ink); color: var(--bg);
+           padding: 12px 18px; border-radius: 10px; font-size: 15px; opacity: 0; transition: .2s; pointer-events: none; z-index: 50; max-width: calc(100% - 32px); }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  @media (max-width: 680px) {
+    .topbar-inner { gap: 10px; }
+    #liveText { display: none; }
+    .brand .word { display: none; }
+    .tab { padding: 7px 12px; }
+    .summary { grid-template-columns: 1fr; }
+    .summary > div + div { border-left: 0; border-top: 1px solid var(--line-2); }
+    thead { display: none; }
+    table, tbody, tr, td { display: block; width: 100%; }
+    tr { padding: 14px 20px; border-bottom: 1px solid var(--line-2); }
+    tr:last-child { border-bottom: 0; }
+    td { padding: 4px 0; border: 0; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    td::before { content: attr(data-l); color: var(--ink-3); font-size: 13px; }
+    td:first-child::before { content: none; }
+    .alert { flex-wrap: wrap; }
+    .alert .btn { margin-left: 0; width: 100%; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ================= SIGN IN ================= -->
+<section class="signin" id="signin">
+  <div class="signin-box">
+    <div class="brand">
+      <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="9" fill="var(--brand)"/>
+        <path d="M10 8v18" stroke="var(--brand-ink)" stroke-width="2.6" stroke-linecap="round"/><circle cx="20" cy="19" r="6.5" fill="none" stroke="var(--brand-ink)" stroke-width="2.6"/><circle cx="20" cy="19" r="1.6" fill="var(--brand-ink)"/></svg>
+      <span class="word">DockLink</span>
+    </div>
+    <h1>Welcome back</h1>
+    <p class="lead">Connect to your DockLink network to unlock bikes and manage your docks.</p>
+    <form id="signinForm" autocomplete="on">
+      <div class="field">
+        <label for="pass">Access key</label>
+        <input id="pass" type="password" autocomplete="current-password" placeholder="Enter your access key">
+      </div>
+      <div class="form-error hidden" id="signinError"></div>
+      <details class="adv">
+        <summary>Connection settings</summary>
+        <div class="field"><label for="url">Server address</label>
+          <input id="url" value="wss://s5d81001.ala.us-east-1.emqxsl.com:8084/mqtt"></div>
+        <div class="field"><label for="user">Account</label><input id="user" value="dashboard" autocomplete="username"></div>
+      </details>
+      <button class="btn btn-primary btn-block" type="submit" id="connectBtn">Connect</button>
+    </form>
+    <div class="or">or</div>
+    <button class="btn btn-ghost btn-block" id="demoBtn" type="button">Try the demo</button>
+  </div>
+</section>
+
+<!-- ================= APP ================= -->
+<div id="app" class="hidden">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <svg width="30" height="30" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="9" fill="var(--brand)"/>
+          <path d="M10 8v18" stroke="var(--brand-ink)" stroke-width="2.6" stroke-linecap="round"/><circle cx="20" cy="19" r="6.5" fill="none" stroke="var(--brand-ink)" stroke-width="2.6"/><circle cx="20" cy="19" r="1.6" fill="var(--brand-ink)"/></svg>
+        <span class="word">DockLink</span>
+      </div>
+      <nav class="tabs" role="tablist">
+        <button class="tab" role="tab" data-view="rider" aria-selected="true">Rider</button>
+        <button class="tab" role="tab" data-view="operator" aria-selected="false">Operator</button>
+      </nav>
+      <div class="spacer"></div>
+      <div class="live" id="live"><i></i><span id="liveText">Connecting</span></div>
+      <button class="linkbtn" id="signoutBtn">Sign out</button>
+    </div>
+  </header>
+  <div class="demo-strip hidden" id="demoStrip">Demo mode: these docks are simulated.</div>
+
+  <!-- Rider -->
+  <main class="rider" id="view-rider">
+    <div id="riderForm">
+      <h1>Unlock a bike</h1>
+      <p class="sub">Choose your dock and enter the 4-digit trip code from your booking.</p>
+      <p class="step-label">1 · Choose a dock</p>
+      <div class="docks" id="dockPicker"></div>
+      <p class="step-label">2 · Trip code</p>
+      <div class="code-row" id="codeRow">
+        <input class="digit" inputmode="numeric" aria-label="Digit 1" autocomplete="one-time-code">
+        <input class="digit" inputmode="numeric" aria-label="Digit 2">
+        <input class="digit" inputmode="numeric" aria-label="Digit 3">
+        <input class="digit" inputmode="numeric" aria-label="Digit 4">
+      </div>
+      <p class="hint">Your trip code is in your booking confirmation.</p>
+      <button class="btn btn-primary btn-block" id="unlockBtn" disabled>Unlock bike</button>
+    </div>
+    <div class="result hidden" id="riderResult"></div>
+  </main>
+
+  <!-- Operator -->
+  <main class="ops hidden" id="view-operator">
+    <div class="ops-head">
+      <div>
+        <h1>Overview</h1>
+        <p class="sub">Live status of every dock in your network.</p>
+      </div>
+      <div class="demo-ctl hidden" id="demoCtl">
+        <button class="btn btn-ghost btn-sm" data-sim="tamper">Simulate tamper</button>
+        <button class="btn btn-ghost btn-sm" data-sim="battery">Simulate low battery</button>
+        <button class="btn btn-ghost btn-sm" data-sim="offline">Simulate dock offline</button>
+      </div>
+    </div>
+    <div id="alerts"></div>
+    <div class="summary" id="summary"></div>
+    <section class="panel">
+      <div class="panel-h"><h2>Docks</h2></div>
+      <table>
+        <thead><tr><th>Dock</th><th>Status</th><th>Connection</th><th>Battery</th><th>Last check-in</th></tr></thead>
+        <tbody id="dockRows"></tbody>
+      </table>
+    </section>
+    <section class="panel">
+      <div class="panel-h"><h2>Activity</h2></div>
+      <ul class="feed" id="feed"><li class="empty">Nothing yet. Events will appear here as they happen.</li></ul>
+    </section>
+    <details class="tech"><summary>Technical log</summary><pre id="techlog"></pre></details>
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  // ---------- configuration ----------
+  const DOCKS = {
+    bay1: { name: "Dock 1", where: "Main station" },
+    bay2: { name: "Dock 2", where: "Satellite station" },
+  };
+  const OFFLINE_AFTER_S = 60;
+  const REPLY_TIMEOUT_MS = 8000;
+  const DEMO_CODES = ["4821", "1234", "7777", "2580"];
+
+  // ---------- state ----------
+  const bays = {};                 // id -> state payload from dock/<id>/state
+  let client = null, demo = false, demoTimer = null;
+  let view = "rider", selectedDock = null;
+  let pendingUnlock = null;        // { id, timer }
+  const clearing = new Set();
+  const feed = [];
+  const cache = {};
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const dockName = (id) => (DOCKS[id] ? DOCKS[id].name : id);
+  const allIds = () => Array.from(new Set([...Object.keys(DOCKS), ...Object.keys(bays)])).sort();
+
+  // ---------- helpers ----------
+  function tech(msg) {
+    const el = $("techlog");
+    el.textContent = `[${new Date().toLocaleTimeString()}] ${msg}\n` + el.textContent;
+  }
+  function addFeed(text) {
+    feed.unshift({ t: new Date(), text });
+    if (feed.length > 40) feed.pop();
+    renderFeed();
+  }
+  let toastTimer;
+  function toast(text) {
+    const el = $("toast");
+    el.textContent = text; el.classList.add("show");
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
+  }
+  function ago(iso) {
+    if (!iso) return "Never";
+    const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+    if (isNaN(s)) return "Unknown";
+    if (s < 10) return "Just now";
+    if (s < 60) return s + " sec ago";
+    if (s < 3600) return Math.floor(s / 60) + " min ago";
+    return new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  }
+  function isOnline(s) {
+    if (!s || s.online === false) return false;
+    if (s.last_seen && (Date.now() - Date.parse(s.last_seen)) / 1000 > OFFLINE_AFTER_S) return false;
+    return true;
+  }
+  // What a dock means to people, in plain words.
+  function status(s) {
+    if (!s) return { label: "Waiting for data", cls: "x", rider: "Not available", dot: "x" };
+    if (!isOnline(s)) return { label: "Offline", cls: "x", rider: "Not available right now", dot: "x" };
+    if (s.alarm || (s.state || "").toUpperCase() === "ALARM") return { label: "Tamper alarm", cls: "r", rider: "Out of service", dot: "r" };
+    switch ((s.state || "").toUpperCase()) {
+      case "LOCKED":   return { label: s.occupied === false ? "Empty" : "Locked", cls: s.occupied === false ? "x" : "g", rider: s.occupied === false ? "No bike at this dock" : "Bike ready", dot: s.occupied === false ? "x" : "g" };
+      case "AVAILABLE": return { label: "Empty", cls: "x", rider: "No bike at this dock", dot: "x" };
+      case "UNLOCKED": return { label: "Unlocked", cls: "b", rider: "In use", dot: "a" };
+      default:         return { label: title(s.state || "Unknown"), cls: "a", rider: "Not available right now", dot: "a" };
+    }
+  }
+  const phrase = (label) => ({
+    "Locked": "is locked", "Unlocked": "was unlocked", "Empty": "is empty: the bike was taken",
+    "Tamper alarm": "reported a tamper alarm", "Offline": "went offline", "Waiting for data": "is waiting for data",
+  }[label] || "is now " + label.toLowerCase());
+  const title = (w) => String(w).toLowerCase().replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+  const canUnlock = (s) => isOnline(s) && !s.alarm && (s.state || "").toUpperCase() === "LOCKED" && s.occupied !== false;
+  function battery(s) {
+    const v = s && s.battery_v;
+    if (typeof v !== "number") return { text: "Unknown", pct: 0, low: false, none: true };
+    if (v < 1.5) return { text: "Plugged in", pct: 100, low: false, plugged: true };
+    const pct = Math.round(Math.min(1, Math.max(0, (v - 3.3) / 0.9)) * 100);
+    return { text: pct + "%", pct, low: !!s.low_battery, v };
+  }
+  function setIfChanged(el, key, html) {
+    if (cache[key] !== html) { cache[key] = html; el.innerHTML = html; }
+  }
+
+  // ---------- rendering ----------
+  function render() { renderRider(); renderOperator(); }
+
+  function renderRider() {
+    const ids = allIds();
+    if (selectedDock && !canUnlock(bays[selectedDock])) selectedDock = null;
+    const anyReady = ids.some((id) => canUnlock(bays[id]));
+    const html = ids.map((id, i) => {
+      const s = bays[id], st = status(s), ok = canUnlock(s);
+      const num = (DOCKS[id] && DOCKS[id].name.replace(/\D/g, "")) || i + 1;
+      return `<button class="dock-opt" data-dock="${esc(id)}" aria-pressed="${selectedDock === id}" ${ok ? "" : "disabled"}>
+        <span class="dock-num">${esc(num)}</span>
+        <span><span class="t">${esc(dockName(id))}</span><br><span class="s"><span class="dot ${st.dot}"></span>${esc(st.rider)}</span></span>
+        <span class="radio"></span></button>`;
+    }).join("") + (anyReady ? "" : `<div class="empty-note">No bikes are available right now. Please check again in a few minutes.</div>`);
+    setIfChanged($("dockPicker"), "picker", html);
+    updateUnlockBtn();
+  }
+
+  function codeValue() { return Array.from(document.querySelectorAll(".digit")).map((d) => d.value).join(""); }
+  function updateUnlockBtn() {
+    $("unlockBtn").disabled = !(selectedDock && /^\d{4}$/.test(codeValue()) && !pendingUnlock);
+    $("unlockBtn").textContent = selectedDock ? `Unlock ${dockName(selectedDock)}` : "Unlock bike";
+  }
+
+  function showResult(kind, heading, text, button) {
+    const icons = {
+      ok: `<svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`,
+      bad: `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 7v6M12 17h.01"/></svg>`,
+      wait: `<div class="spin"></div>`,
+    };
+    $("riderForm").classList.add("hidden");
+    const r = $("riderResult");
+    r.className = "result " + kind;
+    r.innerHTML = `<div class="icon">${icons[kind]}</div><h2>${esc(heading)}</h2><p>${esc(text)}</p>` +
+      (button ? `<button class="btn btn-primary" id="resultBtn">${esc(button)}</button>` : "");
+    if (button) $("resultBtn").addEventListener("click", resetRider);
+  }
+  function resetRider() {
+    $("riderResult").classList.add("hidden");
+    $("riderForm").classList.remove("hidden");
+    document.querySelectorAll(".digit").forEach((d) => (d.value = ""));
+    selectedDock = null; cache.picker = null;
+    renderRider();
+  }
+
+  function renderOperator() {
+    const ids = allIds();
+    // alerts
+    const alarms = ids.filter((id) => bays[id] && bays[id].alarm);
+    setIfChanged($("alerts"), "alerts", alarms.map((id) => `
+      <div class="alert">
+        <div class="ai"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 7v6M12 17h.01"/></svg></div>
+        <div><b>Tamper alarm at ${esc(dockName(id))}</b><span>Someone may be forcing the bike out. Check the dock, then clear the alarm.</span></div>
+        <button class="btn btn-danger btn-sm" data-clear="${esc(id)}" ${clearing.has(id) ? "disabled" : ""}>${clearing.has(id) ? "Clearing…" : "Clear alarm"}</button>
+      </div>`).join(""));
+
+    // summary
+    const known = ids.filter((id) => bays[id]);
+    const online = known.filter((id) => isOnline(bays[id])).length;
+    const low = known.filter((id) => battery(bays[id]).low).length;
+    setIfChanged($("summary"), "summary", `
+      <div><div class="n">${online} <small>of ${ids.length}</small></div><div class="l">Docks online</div></div>
+      <div><div class="n" style="${alarms.length ? "color:var(--red)" : ""}">${alarms.length}</div><div class="l">Active alarms</div></div>
+      <div><div class="n" style="${low ? "color:var(--amber)" : ""}">${low}</div><div class="l">Low battery</div></div>`);
+
+    // table
+    const rows = ids.map((id) => {
+      const s = bays[id], st = status(s), b = battery(s), on = isOnline(s);
+      const where = DOCKS[id] ? DOCKS[id].where : id;
+      const batt = !s || b.none ? `<span class="muted">Unknown</span>`
+        : b.plugged ? `<span class="batt muted">Plugged in (no battery)</span>`
+        : `<span class="batt ${b.low ? "low" : ""}" title="${b.v.toFixed(2)} V"><span class="bar"><i style="width:${b.pct}%"></i></span>${b.pct}%${b.low ? " · Low" : ""}</span>`;
+      return `<tr>
+        <td><div class="dname">${esc(dockName(id))}</div><div class="dwhere">${esc(where)}</div></td>
+        <td data-l="Status"><span class="pill ${st.cls}">${esc(st.label)}</span></td>
+        <td data-l="Connection"><span class="conn"><span class="dot ${on ? "g" : "x"}"></span>${s ? (on ? "Online" : "Offline") : "No data yet"}</span></td>
+        <td data-l="Battery">${batt}</td>
+        <td data-l="Last check-in" class="ago" data-seen="${esc(s ? s.last_seen : "")}">${esc(s ? ago(s.last_seen) : "Never")}</td>
+      </tr>`;
+    }).join("");
+    const key = rows.replace(/<td data-l="Last check-in"[^>]*>[^<]*<\/td>/g, "");
+    if (cache.rowsKey !== key) { cache.rowsKey = key; $("dockRows").innerHTML = rows; }
+    else document.querySelectorAll("#dockRows .ago").forEach((el) => (el.textContent = el.dataset.seen ? ago(el.dataset.seen) : "Never"));
+  }
+
+  function renderFeed() {
+    $("feed").innerHTML = feed.length
+      ? feed.map((f) => `<li><time>${f.t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time><span>${esc(f.text)}</span></li>`).join("")
+      : `<li class="empty">Nothing yet. Events will appear here as they happen.</li>`;
+  }
+
+  // ---------- incoming messages ----------
+  function onState(id, s) {
+    const prev = bays[id];
+    bays[id] = s;
+    if (prev) {
+      const a = status(prev).label, b = status(s).label;
+      if (a !== b) addFeed(`${dockName(id)} ${phrase(b)}.`);
+      if (!prev.low_battery && s.low_battery) addFeed(`${dockName(id)} battery is low.`);
+    } else {
+      addFeed(`${dockName(id)} connected (${status(s).label.toLowerCase()}).`);
+    }
+    render();
+  }
+
+  function onReply(id, r) {
+    if (r.action === "unlock") {
+      addFeed(`Unlock request at ${dockName(id)} ${r.ok ? "accepted" : "refused" + (r.reason ? " (" + r.reason + ")" : "")}.`);
+      if (pendingUnlock && pendingUnlock.id === id) {
+        clearTimeout(pendingUnlock.timer); pendingUnlock = null;
+        if (r.ok) showResult("ok", `${dockName(id)} is unlocked`, "Take your bike now. The dock locks again by itself if the bike isn't removed.", "Done");
+        else showResult("bad", "We couldn't unlock this dock", riderReason(r.reason), "Try again");
+      }
+    } else if (r.action === "clear_alarm") {
+      clearing.delete(id);
+      addFeed(`Alarm at ${dockName(id)} ${r.ok ? "cleared" : "not cleared" + (r.reason ? " (" + r.reason + ")" : "")}.`);
+      toast(r.ok ? `Alarm cleared at ${dockName(id)}` : `Couldn't clear the alarm at ${dockName(id)}`);
+    }
+    render();
+  }
+  function riderReason(reason) {
+    const r = (reason || "").toLowerCase();
+    // reasons come from why_not_unlock() in server/server.py
+    if (r.includes("invalid")) return "That trip code wasn't recognised. Check the code in your booking and try again.";
+    if (r.includes("in progress")) return "This trip code is already being used for a ride in progress.";
+    if (r.includes("empty")) return "There's no bike at this dock right now. Please choose another dock.";
+    if (r.includes("offline")) return "This dock isn't connected right now. Please choose another dock.";
+    if (r.includes("alarm")) return "This dock is out of service right now. Please choose another dock.";
+    if (r.includes("already")) return "This dock is already being unlocked. Please wait a moment.";
+    if (r.includes("unknown") || r.includes("wait")) return "This dock is still starting up. Please try again in a moment.";
+    return reason ? `The dock said: ${reason}.` : "Something went wrong. Please try again.";
+  }
+
+  function handleMessage(topic, text) {
+    const m = topic.match(/^dock\/([^/]+)\/(state|reply)$/);
+    if (!m) return;
+    tech(`← ${topic} ${text}`);
+    let data; try { data = JSON.parse(text); } catch { tech("  (not valid JSON, ignored)"); return; }
+    if (m[2] === "state") onState(m[1], data); else onReply(m[1], data);
+  }
+
+  // ---------- outgoing ----------
+  function send(id, payload) {
+    const topic = `dock/${id}/request`, body = JSON.stringify(payload);
+    tech(`→ ${topic} ${body}${demo ? " (demo)" : ""}`);
+    if (demo) return demoServer(id, payload);
+    if (!client || !client.connected) { toast("Not connected. Please wait a moment and try again."); return false; }
+    client.publish(topic, body, { qos: 1 });
+    return true;
+  }
+
+  // ---------- connection ----------
+  function setLive(kind, text) { $("live").className = "live " + kind; $("liveText").textContent = text; }
+  function enterApp() { $("signin").classList.add("hidden"); $("app").classList.remove("hidden"); render(); }
+
+  function connect(e) {
+    e.preventDefault();
+    const password = $("pass").value;
+    const err = $("signinError");
+    if (!password) { err.textContent = "Enter your access key."; err.classList.remove("hidden"); return; }
+    err.classList.add("hidden");
+    $("connectBtn").disabled = true; $("connectBtn").textContent = "Connecting…";
+    let opened = false;
+    client = mqtt.connect($("url").value.trim(), {
+      username: $("user").value.trim(), password,
+      clientId: "dashboard-" + Math.random().toString(16).slice(2, 8),
+      reconnectPeriod: 3000, connectTimeout: 10000, clean: true,
+    });
+    client.on("connect", () => {
+      opened = true; enterApp(); setLive("on", "Live");
+      client.subscribe(["dock/+/state", "dock/+/reply"], { qos: 1 }, (er) => tech(er ? "Subscribe failed: " + er.message : "Subscribed to dock/+/state, dock/+/reply"));
+    });
+    client.on("reconnect", () => opened && setLive("down", "Reconnecting"));
+    client.on("offline", () => opened && setLive("down", "Offline"));
+    client.on("error", (er) => {
+      tech("Error: " + er.message);
+      if (!opened) {
+        const auth = /not authori|bad user|password|auth/i.test(er.message);
+        failSignin(auth ? "That access key didn't work. Check it and try again." : "Couldn't reach the DockLink server. Check your internet connection.");
+      }
+    });
+    function failSignin(msg) {
+      clearTimeout(giveUp);
+      err.textContent = msg; err.classList.remove("hidden");
+      if (client) { client.end(true); client = null; }
+      $("connectBtn").disabled = false; $("connectBtn").textContent = "Connect";
+    }
+    const giveUp = setTimeout(() => { if (!opened) failSignin("Couldn't reach the DockLink server. Check your internet connection."); }, 12000);
+    client.on("connect", () => clearTimeout(giveUp));
+    client.on("message", (t, p) => handleMessage(t, p.toString()));
+  }
+
+  function signOut() {
+    if (client) { client.end(true); client = null; }
+    stopDemo();
+    Object.keys(bays).forEach((k) => delete bays[k]);
+    feed.length = 0; renderFeed(); Object.keys(cache).forEach((k) => delete cache[k]);
+    if (pendingUnlock) { clearTimeout(pendingUnlock.timer); pendingUnlock = null; }
+    resetRider();
+    $("pass").value = ""; $("connectBtn").disabled = false; $("connectBtn").textContent = "Connect";
+    $("app").classList.add("hidden"); $("signin").classList.remove("hidden");
+  }
+
+  // ---------- demo (simulated server and docks) ----------
+  function demoSet(id, patch) {
+    const s = Object.assign({ online: true, alarm: false, low_battery: false, battery_v: 3.95 }, bays[id], patch, { last_seen: new Date().toISOString() });
+    onState(id, s);
+  }
+  function startDemo() {
+    demo = true; enterApp();
+    $("demoStrip").classList.remove("hidden"); $("demoCtl").classList.remove("hidden");
+    setLive("demo", "Demo");
+    demoSet("bay1", { state: "LOCKED", battery_v: 0.3 });
+    demoSet("bay2", { state: "LOCKED", battery_v: 3.95 });
+    demoTimer = setInterval(() => {      // heartbeats, like real docks every 30 s
+      for (const id of Object.keys(bays)) if (bays[id].online !== false) bays[id].last_seen = new Date().toISOString();
+      renderOperator();
+    }, 5000);
+    toast("Demo started. Try trip code 4821.");
+  }
+  function stopDemo() {
+    demo = false; clearInterval(demoTimer); demoTimer = null;
+    $("demoStrip").classList.add("hidden"); $("demoCtl").classList.add("hidden");
+  }
+  function demoServer(id, req) {
+    setTimeout(() => {
+      const s = bays[id];
+      if (req.action === "unlock") {
+        let reason = null;
+        if (!DEMO_CODES.includes(req.code)) reason = "invalid code";
+        else if (!isOnline(s)) reason = "bay offline";
+        else if (s.state === "AVAILABLE") reason = "bay is empty";
+        else if (s.alarm) reason = "bay is in alarm";
+        else if (!canUnlock(s)) reason = "bay is already unlocked";
+        onReply(id, { action: "unlock", ok: !reason, reason: reason || undefined });
+        if (!reason) {
+          demoSet(id, { state: "UNLOCKED" });
+          setTimeout(() => demoSet(id, { state: "AVAILABLE" }), 6000);   // bike taken: the dock is empty
+          setTimeout(() => demoSet(id, { state: "LOCKED" }), 26000);   // bike returned and locked
+        }
+      } else if (req.action === "clear_alarm") {
+        onReply(id, { action: "clear_alarm", ok: true });
+        demoSet(id, { state: "LOCKED", alarm: false });
+      }
+    }, 900);
+    return true;
+  }
+  function simulate(kind) {
+    if (kind === "tamper") demoSet("bay2", { state: "ALARM", alarm: true });
+    if (kind === "battery") demoSet("bay2", { battery_v: 3.38, low_battery: true });
+    if (kind === "offline") {
+      const off = bays.bay2 && bays.bay2.online === false;
+      demoSet("bay2", { online: off });
+      document.querySelector('[data-sim="offline"]').textContent = off ? "Simulate dock offline" : "Bring dock back online";
+    }
+  }
+
+  // ---------- events ----------
+  $("signinForm").addEventListener("submit", connect);
+  $("demoBtn").addEventListener("click", startDemo);
+  $("signoutBtn").addEventListener("click", signOut);
+
+  document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => {
+    view = t.dataset.view;
+    document.querySelectorAll(".tab").forEach((x) => x.setAttribute("aria-selected", x === t));
+    $("view-rider").classList.toggle("hidden", view !== "rider");
+    $("view-operator").classList.toggle("hidden", view !== "operator");
+  }));
+
+  $("dockPicker").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-dock]");
+    if (!b || b.disabled) return;
+    selectedDock = b.dataset.dock; cache.picker = null; renderRider();
+    const first = document.querySelector(".digit"); if (!codeValue()) first.focus();
+  });
+
+  const digits = Array.from(document.querySelectorAll(".digit"));
+  digits.forEach((d, i) => {
+    d.addEventListener("input", () => {
+      const typed = d.value.replace(/\D/g, "");
+      // Several digits at once (autofill, fast typing): spread them over this box and the next ones.
+      typed.slice(0, 4 - i).split("").forEach((c, j) => (digits[i + j].value = c));
+      if (!typed) d.value = "";
+      const next = Math.min(i + Math.max(typed.length, 0), 3);
+      if (typed && (i + typed.length) <= 3) digits[next].focus(); else if (typed) digits[3].focus();
+      updateUnlockBtn();
+    });
+    d.addEventListener("keydown", (e) => {
+      if (e.key === "Backspace" && !d.value && i > 0) { digits[i - 1].focus(); digits[i - 1].value = ""; updateUnlockBtn(); e.preventDefault(); }
+      if (e.key === "Enter" && !$("unlockBtn").disabled) $("unlockBtn").click();
+    });
+    d.addEventListener("paste", (e) => {
+      const t = (e.clipboardData.getData("text") || "").replace(/\D/g, "").slice(0, 4);
+      if (!t) return;
+      e.preventDefault();
+      t.split("").forEach((c, j) => (digits[j].value = c));
+      digits[Math.min(t.length, 3)].focus(); updateUnlockBtn();
+    });
+  });
+
+  $("unlockBtn").addEventListener("click", () => {
+    const id = selectedDock, code = codeValue();
+    if (!id || !/^\d{4}$/.test(code)) return;
+    if (!send(id, { action: "unlock", code })) return;
+    showResult("wait", "Unlocking…", `Talking to ${dockName(id)}. This takes a few seconds.`);
+    pendingUnlock = { id, timer: setTimeout(() => {
+      pendingUnlock = null;
+      showResult("bad", "The dock didn't answer", "Please try again in a moment. If it keeps happening, try another dock.", "Try again");
+    }, REPLY_TIMEOUT_MS) };
+  });
+
+  $("view-operator").addEventListener("click", (e) => {
+    const c = e.target.closest("[data-clear]");
+    if (c) { const id = c.dataset.clear; clearing.add(id); renderOperator(); if (!send(id, { action: "clear_alarm" })) { clearing.delete(id); renderOperator(); } }
+    const s = e.target.closest("[data-sim]");
+    if (s) simulate(s.dataset.sim);
+  });
+
+  setInterval(renderOperator, 5000);   // keeps "last check-in" and offline detection current
+})();
+</script>
+</body>
+</html>

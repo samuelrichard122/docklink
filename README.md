@@ -13,6 +13,7 @@ The bays report what is happening (vehicle docked, removed, tamper) over MQTT, a
 | `LORA_PROTOCOL.md` | The bay2 ↔ gateway LoRa protocol: radio settings, pins, packets, ACK/retry rules, how to build bay2 | (spec) |
 | `server/server.py` | The server: trip codes, trips, alarms, offline and low-battery rules | Any laptop with Python 3.9+ |
 | `server/fake_bay.py` | A pretend bay for testing the server and dashboard without hardware | Same laptop |
+| `dashboard/index.html` | Web app: Rider tab (unlock with a trip code) and Operator tab (dock status, battery, tamper alerts, clear alarm) | Any browser |
 
 ## Broker
 
@@ -61,6 +62,17 @@ A full rider cycle with the fake bay:
 2. Send `{"action":"unlock","code":"4821"}` to `dock/bay2/request` (from the dashboard, or the EMQX console's MQTT Client page).
 3. `take` in fake_bay: the trip starts.
 4. `return`: the trip ends and the bay locks again.
+
+## Dashboard
+
+`dashboard/index.html` is a single page with no build step: double-click it, or serve the folder (`python3 -m http.server` in `dashboard/`) and open http://localhost:8000.
+
+- Sign in with the `dashboard` password from the shared doc (the "Access key" field). It is typed in at sign-in and never stored in the file. The server address and account are under "Connection settings".
+- It subscribes to `dock/+/state` (retained) and `dock/+/reply`, and only publishes requests on `dock/<id>/request` (`unlock` with a code, `clear_alarm`). The server decides; the page never commands a bay.
+- **Rider** tab: pick a dock, enter the 4-digit trip code, unlock. Refusals from the server ("invalid code", "bay is empty", ...) are shown as plain sentences.
+- **Operator** tab: docks online, active alarms, low battery, a table of every dock (state, connection, battery %, last check-in), tamper alerts with a Clear alarm button, and an activity feed. "Technical log" at the bottom shows the raw MQTT messages.
+- **Try the demo** on the sign-in screen runs with two simulated docks and no broker (codes 4821, 1234, 7777, 2580), with buttons to simulate a tamper, low battery or a dock going offline. Useful for the video and if the broker is down during the demo.
+- To test against the real broker without hardware: run `server.py`, then `fake_bay.py` (see above), and sign in.
 
 ## Firmware
 
