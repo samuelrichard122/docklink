@@ -10,6 +10,8 @@ The bays report what is happening (vehicle docked, removed, tamper) over MQTT, a
 |---|---|---|
 | `firmware/DockLink_Bay/` | Bay firmware for both bays: state machine, sensors, latch, OLED. On bay1, `link.cpp` (Wi-Fi + MQTT) and `lora_bridge.cpp` (LoRa gateway for bay2) | TTGO/LilyGO LoRa32 boards (Arduino IDE) |
 | `firmware/tools/LoRa_TestSat/` | Test tool: a spare board pretending to be bay2 over LoRa, to test the gateway | Spare TTGO |
+| `firmware/tools/LoRa_TestGateway/` | Test tool: a spare board pretending to be the bay1 gateway, to test bay2's `link_lora.cpp` without bay1 or the broker | Spare TTGO |
+| `firmware/tools/LoRa_PingPong/` | T2 test: one board sends `bay2\|PING\|n\|`, the other answers `PONG` (switch at the top of the file); counters and RSSI on the screen | Two TTGOs |
 | `LORA_PROTOCOL.md` | The bay2 ↔ gateway LoRa protocol: radio settings, pins, packets, ACK/retry rules, how to build bay2 | (spec) |
 | `server/server.py` | The server: trip codes, trips, alarms, offline and low-battery rules | Any laptop with Python 3.9+ |
 | `server/fake_bay.py` | A pretend bay for testing the server and dashboard without hardware | Same laptop |
@@ -66,5 +68,5 @@ A full rider cycle with the fake bay:
 
 - Arduino IDE board setting: "TTGO LoRa32-OLED", upload speed 115200. Libraries: PubSubClient, ArduinoJson, LoRa (by Sandeep Mistry), ESP32Servo, Adafruit SSD1306, Adafruit GFX, Adafruit LSM303 Accel (it asks for Adafruit Unified Sensor and BusIO).
 - Copy `secrets.example.h` to `secrets.h` and fill in the Wi-Fi and `bay1` password. `secrets.h` is ignored by git.
-- `config.h` holds the pins, `BAY_ID`, `IS_GATEWAY` and every tunable number. bay1: `IS_GATEWAY 1`. bay2: `BAY_ID "bay2"`, `IS_GATEWAY 0`, and the servo pin (13 on a V1.3 board; 33 is the LoRa chip's DIO1 there). Check the text on the back of the board: the LoRa pins differ between versions (see `LORA_PROTOCOL.md`).
-- bay2 has no Wi-Fi: it needs `link_lora.cpp` (same functions as `link.h`, over LoRa), built from `LORA_PROTOCOL.md`. With `IS_GATEWAY 0`, the MQTT `link.cpp` and `lora_bridge.cpp` compile to nothing, so the same folder builds both bays. bay2 doesn't need `secrets.h`.
+- `config.h` holds the pins, `BAY_ID`, `IS_GATEWAY` and every tunable number. One line picks the board: `#define BAY_NUMBER 1` builds bay1 (gateway, unchanged), `2` builds bay2 (`BAY_ID "bay2"`, `IS_GATEWAY 0`, servo on 13, bay2's IR calibration). bay2 is an older TTGO LoRa32 V1.0 whose OLED is on SDA 4 / SCL 15 with its reset on 16, so on bay2 the LSM303 moves to SDA 21 / SCL 22. Check the text on the back of the board: the LoRa pins differ between versions (see `LORA_PROTOCOL.md`).
+- bay2 has no Wi-Fi: `link_lora.cpp` implements `link.h` over LoRa (ST heartbeats, EV with ACK/retry/queue, CMD with ACK and duplicate filter), following `LORA_PROTOCOL.md`. On bay2 the Serial Monitor also accepts `EVENT <name>` to send a test event over LoRa. With `IS_GATEWAY 0`, the MQTT `link.cpp` and `lora_bridge.cpp` compile to nothing, so the same folder builds both bays. bay2 doesn't need `secrets.h`.

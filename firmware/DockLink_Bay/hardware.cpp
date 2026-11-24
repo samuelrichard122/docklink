@@ -123,15 +123,29 @@ void hwBegin() {
   // i2c bus 0 (Wire): the oled, soldered to 21/22 on my board.
   // Wire.begin(sda, scl) sets those two pins up as the i2c data and clock lines.
   // setClock(400000) = 400 khz "fast mode" (default is 100 khz). a full screen redraw is ~1 kb, so faster helps
+#ifdef OLED_RST_PIN
+  // bay2's V1.0 board: the oled's reset line is wired to a gpio and the screen stays dark until it goes high.
+  // a short low pulse then high = a clean reset (same as the reset pin of any ssd1306 module)
+  pinMode(OLED_RST_PIN, OUTPUT);
+  digitalWrite(OLED_RST_PIN, LOW);
+  delay(20);
+  digitalWrite(OLED_RST_PIN, HIGH);
+  delay(20);
+#endif
   Wire.begin(OLED_SDA_PIN, OLED_SCL_PIN);
   Wire.setClock(400000);
-  i2cScan(Wire, "oled bus (21/22), expect 0x3C");
+  i2cScan(Wire, "oled bus (OLED_SDA/SCL pins), expect 0x3C");
 
   // i2c bus 1 (Wire1): the lsm303 on 4/15. the esp32 has two separate i2c controllers,
   // so the screen and the accelerometer each get their own bus and their own pins
+#ifdef ACCEL_ON_OLED_BUS
+  // bay2: the lsm303 sits on the oled's bus (one bus, two addresses), so Wire1 isn't used
+  Serial.println("[hw] lsm303 shares the oled bus (the scan above should also list 0x19 0x1E)");
+#else
   Wire1.begin(ACCEL_SDA_PIN, ACCEL_SCL_PIN);
   Wire1.setClock(400000);
-  i2cScan(Wire1, "accel bus (4/15), expect 0x19 0x1E");
+  i2cScan(Wire1, "accel bus (ACCEL_SDA/SCL pins), expect 0x19 0x1E");
+#endif
 
   // oled. begin() allocates the 1 kb pixel buffer in ram and sends the ssd1306 its startup commands.
   //   SSD1306_SWITCHCAPVCC = the screen makes its own high voltage from 3.3 V (standard for these modules)
@@ -150,7 +164,11 @@ void hwBegin() {
   // accelerometer. begin(address, bus) checks the chip answers at 0x19 on Wire1, then configures it
   // (turns it on, sets the sample rate and range). returns false if it doesn't answer.
   // if it's missing the bay still works, it just can't detect tamper
+#ifdef ACCEL_ON_OLED_BUS
+  haveAccel = accel.begin(LSM303_ADDRESS_ACCEL, &Wire);
+#else
   haveAccel = accel.begin(LSM303_ADDRESS_ACCEL, &Wire1);
+#endif
   Serial.println(haveAccel ? "[hw] lsm303 accel ok" : "[hw] lsm303 accel NOT found (tamper disabled)");
 }
 

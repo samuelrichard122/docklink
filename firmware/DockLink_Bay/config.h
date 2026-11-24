@@ -6,6 +6,16 @@
 #pragma once
 #include <Arduino.h>   // brings in the arduino basics (types like uint8_t, String, pin functions)
 
+// which board this build is for: 1 = bay1 (samuel, gateway), 2 = bay2 (talar, satellite).
+// this is the one line to change before uploading: everything bay-specific below follows from it
+#ifndef BAY_NUMBER   // (lets a build tool pass -DBAY_NUMBER=2 too)
+#define BAY_NUMBER 1
+#endif
+
+#if BAY_NUMBER == 2
+#define BAY_ID "bay2"
+#define IS_GATEWAY 0   // lora only: link_lora.cpp is compiled, link.cpp + lora_bridge.cpp compile to nothing
+#else
 // which bay this board is. bay1 = gateway (me), bay2 = satellite (talar).
 // #define = a text replacement done before compiling: everywhere the code says BAY_ID, it becomes "bay1"
 #define BAY_ID "bay1"
@@ -13,11 +23,16 @@
 // m6: is this bay the gateway? 1 = bay1 (wifi + mqtt + relays bay2 over lora). 0 = bay2 (lora only).
 // it picks which files get compiled: link.cpp + lora_bridge.cpp for the gateway, link_lora.cpp for bay2
 #define IS_GATEWAY 1
+#endif
 
 // ---------------- pins (matches the pin map in our shared doc) ----------------
 // my board is a ttgo lora32 V1.3 (says "LORA V1.3 20190614" on the back), not the v1 i planned for (screen on 21/22).
 // `const int` = a named number the code can't change. using names means changing a pin is a one-line edit
+#if BAY_NUMBER == 2
+const int SERVO_PIN   = 13;  // bay2: 33 is the lora chip's DIO1 on these boards, so 13 (see the shared doc)
+#else
 const int SERVO_PIN   = 12;  // bay1 only: same pin as lab 3 so i never rewire. 12 is a boot pin, if uploads/boots fail unplug the servo signal first. bay2 uses 33, BUT on a V1.3 board 33 is the lora chip's DIO1 -> bay2 should use 13 if it's also a V1.3
+#endif
 const int BUTTON_PIN  = 23;  // return button, uses the esp32 internal pull-down (no resistor needed). fine on my V1.3 (its lora reset is 14). on a T3 V1.6 board 23 IS the lora reset -> move the button off 23 there
 const int IR_PIN      = 34;  // adc1, input only. adc1 keeps working with wifi on, adc2 doesn't (the wifi radio uses adc2)
 const int BATTERY_PIN = 35;  // adc1, middle of the 10k/10k voltage divider. (the V1.3 also has its own divider on 35 for the battery connector)
@@ -27,10 +42,23 @@ const int BUZZER_PIN  = 25;
 //   bus 0 (Wire)  = the oled, soldered to sda 21 / scl 22 on my board (found with the OLED_Debug sweep)
 //   bus 1 (Wire1) = the lsm303 on the breadboard, sda 4 / scl 15
 // nothing else may be plugged into 21 or 22 (the lab 3 red led on 21 kills the screen!)
+#if BAY_NUMBER == 2
+// bay2 is an older TTGO LoRa32 V1.0: its oled is soldered to sda 4 / scl 15 and needs its reset pin (16)
+// pulled high (hardware.cpp does that when OLED_RST_PIN is defined). this board has no pin 22 on its header,
+// so the lsm303 shares the oled's bus on 4/15 instead (different addresses: oled 0x3C, lsm303 0x19/0x1E).
+// ACCEL_ON_OLED_BUS tells hardware.cpp to use Wire for both instead of starting Wire1
+const int OLED_SDA_PIN  = 4;
+const int OLED_SCL_PIN  = 15;
+#define OLED_RST_PIN 16
+#define ACCEL_ON_OLED_BUS 1
+const int ACCEL_SDA_PIN = 4;
+const int ACCEL_SCL_PIN = 15;
+#else
 const int OLED_SDA_PIN  = 21;
 const int OLED_SCL_PIN  = 22;
 const int ACCEL_SDA_PIN = 4;
 const int ACCEL_SCL_PIN = 15;
+#endif
 // uint8_t = an 8-bit unsigned number (0-255). i2c addresses are 7 bits, so they fit.
 // 0x3C is hex for 60, the address almost every ssd1306 oled ships with
 const uint8_t OLED_I2C_ADDR = 0x3C;
@@ -39,10 +67,15 @@ const uint8_t OLED_I2C_ADDR = 0x3C;
 const int LATCH_OPEN_ANGLE   = 0;    // servo angle in degrees. tune both to the physical latch
 const int LATCH_CLOSED_ANGLE = 90;
 
+#if BAY_NUMBER == 2
+const int IR_THRESHOLD = 1500;       // bay2's sensor: ~130-260 with nothing in front, 2200-3300 close (talar's calibration)
+#define IR_CLOSER_IS_HIGHER 1        // bay2's sensor reads HIGHER when something is closer
+#else
 const int IR_THRESHOLD = 1100;       // raw adc value (0-4095) where "vehicle" starts. check it with the IR serial command
-const int IR_SAMPLES   = 10;         // readings averaged per measurement because the sensor is noisy
 #define IR_CLOSER_IS_HIGHER 0        // 0 = a reading BELOW the threshold means "vehicle", 1 = ABOVE means "vehicle".
                                      // #define (not const) because the code picks a branch with #if before compiling
+#endif
+const int IR_SAMPLES   = 10;         // readings averaged per measurement because the sensor is noisy
 
 #define BUZZER_IS_PASSIVE 0          // 0 = active buzzer (beeps on its own, mine), 1 = passive (needs a pwm tone)
 
