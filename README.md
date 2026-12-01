@@ -13,9 +13,9 @@ The bays report what is happening (vehicle docked, removed, tamper) over MQTT, a
 | `firmware/tools/LoRa_TestGateway/` | Test tool: a spare board pretending to be the bay1 gateway, to test bay2's `link_lora.cpp` without bay1 or the broker | Spare TTGO |
 | `firmware/tools/LoRa_PingPong/` | T2 test: one board sends `bay2\|PING\|n\|`, the other answers `PONG` (switch at the top of the file); counters and RSSI on the screen | Two TTGOs |
 | `LORA_PROTOCOL.md` | The bay2 ↔ gateway LoRa protocol: radio settings, pins, packets, ACK/retry rules, how to build bay2 | (spec) |
-| `server/server.py` | The server: trip codes, trips, alarms, offline and low-battery rules | Any laptop with Python 3.9+ |
+| `server/server.py` | The server: trip codes, claim codes (who owns which dock), trips, alarms, offline and low-battery rules | Any laptop with Python 3.9+ |
 | `server/fake_bay.py` | A pretend bay for testing the server and dashboard without hardware | Same laptop |
-| `dashboard/index.html` | Web app: Rider tab (unlock with a trip code) and Operator tab (dock status, battery, tamper alerts, clear alarm) | Any browser |
+| `dashboard/index.html` | Web app with rider and operator sign-in: riders claim and unlock their own bike, operators see every dock and can unlock, reassign or clear any of them | Any browser |
 
 ## Broker
 
@@ -38,11 +38,13 @@ Everything the server knows is in memory: restarting it forgets trips in progres
 
 ### Rules it applies
 
-- Unlock request `{"action":"unlock","code":"4821"}` on `dock/<id>/request`: allowed only if the code is in the table, that code has no trip in progress, and the bay is online and LOCKED. Otherwise the reply on `dock/<id>/reply` gives the reason ("invalid code", "bay is empty", "bay is offline", "bay is in alarm", ...).
-- Valid codes (in `TRIP_CODES` at the top of `server.py`): 4821, 1234, 7777, 2580.
-- REMOVED starts the trip. RELOCK_TIMEOUT (rider never took it) cancels it.
-- RETURN ends the oldest trip in progress and the server sends LOCK. The RETURN event doesn't say who is returning, so with two riders out the wrong trip can be closed. Known limitation, fine for the demo.
-- TAMPER: `alarm: true` in the bay's state and "ALARM: operator told" on the OLED. `{"action":"clear_alarm"}` makes the server send ALARM_OFF.
+- Rider trip codes (`TRIP_CODES` in `server.py`): 4821 Alex, 1234 Sam, 2580 rider D. Operator code (`OPERATOR_CODES`): 7777.
+- **Who owns a dock (claim code).** RETURN makes the server send LOCK, then a random 4-digit claim code as `MSG "CODE 4827"`, which the bay shows big on its OLED for 2 minutes. The rider sends `{"action":"claim","code":"4827","rider":"4821"}`; if it matches, that rider owns the dock and their trip ends. This proves the rider is standing at that dock. Five wrong tries lock the claim; `{"action":"show_code"}` puts the code back on the screen. If nobody claims it in 2 minutes the oldest trip ends and only an operator can release that bike ("unclaimed: see staff" on the OLED).
+- `dock/<id>/state` carries `owner` (the rider's name, never a code) and `claim_pending`. The claim code itself is never published on MQTT.
+- Unlock `{"action":"unlock","code":"4821"}`: allowed only if the code is valid, the bay is online and LOCKED, and the code is the dock's owner's. The operator code 7777 unlocks any dock and starts no trip. Otherwise the reply on `dock/<id>/reply` gives the reason ("invalid code", "this vehicle belongs to another rider", "nobody has claimed this vehicle yet", "bay is offline", ...).
+- `{"action":"assign","operator":"7777","rider":"1234"}` lets an operator set or clear (`"rider":""`) a dock's owner.
+- REMOVED starts the trip (and clears the owner). RELOCK_TIMEOUT (rider never took it) cancels it.
+- TAMPER: `alarm: true` in the bay's state and "ALARM: operator told" on the OLED. `{"action":"clear_alarm","code":"…"}` makes the server send ALARM_OFF, if the code is the owner's or an operator's.
 - No message from a bay for 60 s: `online: false`.
 - Battery below 3.4 V: `low_battery: true`. Below 1.5 V counts as no battery plugged in (on USB the pin reads about 0.7 V), which is not low.
 - After every change the server publishes a retained `dock/<id>/state`, which is what the dashboard should display.
@@ -60,20 +62,24 @@ Then type what the rider does, one per line: `return`, `take`, `shake`, `battery
 
 A full rider cycle with the fake bay:
 
-1. `return` in fake_bay: the server answers LOCK, and the bay is now LOCKED.
-2. Send `{"action":"unlock","code":"4821"}` to `dock/bay2/request` (from the dashboard, or the EMQX console's MQTT Client page).
-3. `take` in fake_bay: the trip starts.
-4. `return`: the trip ends and the bay locks again.
+1. `return` in fake_bay: the server answers LOCK and `MSG CODE xxxx`; the bay is now LOCKED.
+2. Sign in to the dashboard as Alex and enter that code under "Park your bike" (or send `{"action":"claim","code":"xxxx","rider":"4821"}` to `dock/bay2/request`).
+3. "Unlock my bike" (or `{"action":"unlock","code":"4821"}`), then `take` in fake_bay: the trip starts.
+4. `return` and claim again: the trip ends and the bay is locked under Alex's name.
 
 ## Dashboard
 
 `dashboard/index.html` is a single page with no build step: double-click it, or serve the folder (`python3 -m http.server` in `dashboard/`) and open http://localhost:8000.
 
 - Sign in with the `dashboard` password from the shared doc (the "Access key" field). It is typed in at sign-in and never stored in the file. The server address and account are under "Connection settings".
-- It subscribes to `dock/+/state` (retained) and `dock/+/reply`, and only publishes requests on `dock/<id>/request` (`unlock` with a code, `clear_alarm`). The server decides; the page never commands a bay.
-- **Rider** tab: pick a dock, enter the 4-digit trip code, unlock. Refusals from the server ("invalid code", "bay is empty", ...) are shown as plain sentences.
-- **Operator** tab: docks online, active alarms, low battery, a table of every dock (state, connection, battery %, last check-in), tamper alerts with a Clear alarm button, and an activity feed. "Technical log" at the bottom shows the raw MQTT messages.
-- **Try the demo** on the sign-in screen runs with two simulated docks and no broker (codes 4821, 1234, 7777, 2580), with buttons to simulate a tamper, low battery or a dock going offline. Useful for the video and if the broker is down during the demo.
+- It subscribes to `dock/+/state` (retained) and `dock/+/reply`, and only publishes requests on `dock/<id>/request` (`unlock`, `claim`, `show_code`, `clear_alarm`, `assign`). The server decides; the page never commands a bay.
+- Demo accounts: Alex (`alex@docklink.demo`, trip code 4821), Sam (`sam@docklink.demo`, 1234) and the operator (`ops@docklink.demo`, 7777). The page sends the signed-in person's code for them. These are demo accounts held in the page, not real authentication.
+- **Rider**: only sees their own dock, free docks and docks waiting for a claim (never which dock holds another rider's bike). "Park your bike" (dock it, press return, type the code on the dock's screen), then "Unlock my bike". A rider only sees their own bike as theirs and can clear an alarm on it; refusals from the server are shown as plain sentences.
+- **Operator**: docks online, active alarms, low battery, a table of every dock (state, owner, connection, battery %, last check-in), Unlock for any dock, an owner selector, tamper alerts with Clear alarm, and an activity feed. "Technical log" at the bottom shows the raw MQTT messages.
+- **Dock links, QR and NFC**: `index.html?dock=bay2` opens the rider view at Dock 2. `docks.html` shows a printable QR card per dock and writes the same link to an NFC sticker (Chrome on Android; on iPhone use the NFC Tools app).
+- **Parking photo**: after claiming, a rider can add a photo of the parked bike from their phone (`{"action":"photo","code":"4821","image":"data:image/jpeg;base64,…"}`, about 60 KB). The server keeps it retained on `dock/<id>/photo` for the operator's Camera column and deletes it when the bike leaves. It stands in for a camera in the dock.
+- Hosted copy for phones: https://docklink-two.vercel.app (any network; the access key is still typed at sign-in, never stored in the page).
+- **Use simulated docks** on the sign-in screen runs two simulated docks with the same rules and no broker, with buttons to return a bike at a dock (the toast shows its screen code) and to simulate a tamper, low battery or a dock going offline.
 - To test against the real broker without hardware: run `server.py`, then `fake_bay.py` (see above), and sign in.
 
 ## Firmware

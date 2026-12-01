@@ -6,8 +6,16 @@
 <title>DockLink</title>
 <!--
   DockLink web app (Talar, T4 + T5).
-  Rider view: pick a dock, enter a trip code, unlock (publishes a request; the server decides).
-  Operator view: fleet overview, dock table, tamper alerts with "Clear alarm", activity feed.
+  Sign in as a rider or an operator (demo accounts below, in ACCOUNTS). Sign out returns to the sign-in page.
+  Rider view: return your bike at any free dock, then claim it with the 4-digit code shown on that dock's screen
+    (option B: proves you're standing at that dock). The SERVER records the owner; only the owner's trip code
+    (or the operator's) can unlock that dock or clear its alarm. The dashboard shows the owner the server publishes.
+    Docks holding another rider's bike show as occupied, with no unlock button.
+  Operator view: fleet overview, dock table (who parked where, an override, and Unlock for support), tamper alerts with "Clear alarm", activity feed.
+    An operator unlock sends the owner's trip code when known, otherwise the operator's code (7777).
+  Requests: unlock {code}, claim {code, rider}, show_code, clear_alarm {code}, assign {operator, rider}, photo {code, image} (see server.py).
+  Dock links: index.html?dock=bay2 opens the rider view at that dock. docks.html prints them as QR codes and writes them to NFC stickers.
+  Parking photo: after claiming, the rider can add a photo from their phone; the server keeps it retained on dock/<id>/photo.
   MQTT: wss://<broker>:8084/mqtt as user "dashboard". Subscribes to dock/+/state (retained) and dock/+/reply,
   publishes on dock/<id>/request. The access key (broker password) is typed in at sign-in, never stored in this file.
   "Try the demo" runs with fake docks and no broker.
@@ -185,6 +193,104 @@
            padding: 12px 18px; border-radius: 10px; font-size: 15px; opacity: 0; transition: .2s; pointer-events: none; z-index: 50; max-width: calc(100% - 32px); }
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
+  /* ---------- accounts ---------- */
+  .role-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: var(--grey-soft); padding: 4px; border-radius: 12px; margin-bottom: 20px; }
+  .role-switch button { border: 0; background: transparent; color: var(--ink-2); padding: 10px; border-radius: 9px; font-weight: 600; }
+  .role-switch button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+  .note-ok { background: var(--brand-soft); color: var(--brand-deep); border-radius: 10px; padding: 10px 14px; font-size: 14px; margin: 0 0 18px; }
+  .check { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--ink-2); margin: 0 0 20px; }
+  .check input { width: 18px; height: 18px; accent-color: var(--brand); }
+  .demo-accts { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 16px; }
+  .demo-accts p { font-size: 13px; color: var(--ink-3); margin: 0 0 8px; }
+  .acct { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; background: var(--surface);
+          border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; color: var(--ink); }
+  .acct:hover { border-color: var(--ink-3); }
+  .acct b { font-size: 14px; } .acct span { font-size: 13px; color: var(--ink-3); }
+  .who { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink-2); white-space: nowrap; }
+  .who b { color: var(--ink); }
+  .role-pill { font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: var(--brand-soft); color: var(--brand); }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; margin-bottom: 28px; box-shadow: var(--shadow); }
+  .card h2 { font-size: 18px; margin: 0 0 4px; }
+  .card p { color: var(--ink-2); margin: 0 0 14px; font-size: 15px; }
+  .card.mine { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
+  .park-list { display: grid; gap: 8px; }
+  .park-row { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+  .park-row .t { font-weight: 600; } .park-row .s { font-size: 13px; color: var(--ink-3); }
+  .park-row .btn { margin-left: auto; }
+  .dock-line { display: flex; align-items: center; gap: 14px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  .dock-line .t { font-weight: 600; } .dock-line .s { font-size: 14px; color: var(--ink-2); display: flex; align-items: center; gap: 6px; }
+  .dock-line .tag { margin-left: auto; font-size: 13px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: var(--grey-soft); color: var(--ink-2); white-space: nowrap; }
+  .dock-line .tag.me { background: var(--brand-soft); color: var(--brand); }
+  .dock-line .tag.other { background: var(--amber-soft); color: var(--amber); }
+  .soon { display: grid; gap: 8px; }
+  .soon button { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 12px 14px; border-radius: 12px;
+                 border: 1px dashed var(--line); background: transparent; color: var(--ink-2); cursor: not-allowed; }
+  .soon svg { flex: none; color: var(--brand); }
+  .soon .lbl { font-weight: 600; color: var(--ink); } .soon .sm { margin-left: auto; white-space: nowrap; font-size: 12px; font-weight: 700; color: var(--ink-3); text-transform: uppercase; letter-spacing: .05em; }
+  .claim-row { display: flex; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; flex-wrap: wrap; }
+  .claim-row .t { font-weight: 600; } .claim-row .s { font-size: 13px; color: var(--ink-3); }
+  .claim-row input { width: 92px; padding: 9px 10px; font: 600 18px "DM Sans", sans-serif; letter-spacing: .2em; text-align: center; color: var(--ink);
+                     background: var(--bg); border: 1px solid var(--line); border-radius: 10px; margin-left: auto; }
+  .claim-row .err { width: 100%; font-size: 13px; color: var(--red); margin: 0; }
+  .claim-row .linkbtn { font-size: 13px; }
+  .steps-mini { margin: 0 0 14px; padding-left: 20px; color: var(--ink-2); font-size: 15px; }
+  .at-dock { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 14px; padding: 10px 12px; border-radius: 12px; background: var(--brand-soft); color: var(--ink); font-size: 15px; }
+  .at-dock b { color: var(--brand); } .at-dock .linkbtn { margin-left: auto; font-size: 13px; }
+  .photo-btn { margin-top: 10px; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; }
+  .park-photo { display: block; width: 100%; max-height: 260px; object-fit: cover; border-radius: 12px; margin: 12px 0 0; border: 1px solid var(--line); }
+  .photo-cap { font-size: 13px; color: var(--ink-3); margin: 6px 0 0; }
+  .soon .live-feat { cursor: pointer; border-style: solid; } .soon .live-feat .sm { color: var(--brand); }
+  .soon .info-feat { cursor: default; border-style: solid; pointer-events: none; }
+  /* simulated NFC tap (demo mode): a phone moves to the dock's sticker, then the phone's "open link" banner */
+  .tap-demo { position: fixed; inset: 0; z-index: 60; background: rgba(6,10,14,.88); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 16px; color: #eceef1; }
+  .tap-demo .x { position: absolute; top: 14px; right: 14px; width: 40px; height: 40px; border-radius: 50%; border: 1px solid #3a414b; background: #181c21; color: #eceef1; font-size: 20px; }
+  .tap-stage { position: relative; width: 300px; height: 250px; max-width: 100%; }
+  .td-dock { position: absolute; left: 18px; top: 20px; width: 128px; height: 210px; border-radius: 20px; background: #20262d; border: 2px solid #3a414b; }
+  .td-screen { margin: 14px 12px 0; height: 58px; border-radius: 9px; background: #0e1f1a; border: 1px solid #3cbf9b; color: #3cbf9b; display: grid; place-items: center; text-align: center; font-weight: 700; font-size: 17px; line-height: 1.1; }
+  .td-screen small { display: block; font-size: 10px; font-weight: 500; color: #7fd6bd; }
+  .td-tag { position: absolute; left: 36px; bottom: 26px; width: 56px; height: 56px; border-radius: 12px; border: 2px dashed #3cbf9b; color: #3cbf9b; display: grid; place-items: center; font-size: 11px; font-weight: 700; }
+  .td-wave { position: absolute; left: 64px; bottom: 54px; width: 10px; height: 10px; margin: -5px; border-radius: 50%; border: 2px solid #3cbf9b; opacity: 0; z-index: 2; pointer-events: none; }
+  .tapped .td-wave { animation: tdWave 1.2s ease-out infinite; } .tapped .td-wave.w2 { animation-delay: .4s; }
+  @keyframes tdWave { from { transform: scale(1); opacity: .9; } to { transform: scale(9); opacity: 0; } }
+  .td-phone { position: absolute; right: 6px; top: 34px; width: 92px; height: 176px; border-radius: 20px; background: #101316; border: 3px solid #b4bac3; transition: transform 1.4s cubic-bezier(.45,0,.2,1); }
+  .td-phone::before { content: ""; position: absolute; top: 7px; left: 50%; width: 26px; height: 5px; margin-left: -13px; border-radius: 3px; background: #3a414b; }
+  .td-phone .ps { position: absolute; inset: 20px 8px 14px; border-radius: 10px; background: #181c21; display: grid; place-items: center; color: #7d848e; font-size: 10px; text-align: center; padding: 4px; }
+  .moving .td-phone { transform: translate(-100px, 50px) rotate(-10deg); }
+  .td-cap { text-align: center; font-size: 15px; max-width: 340px; min-height: 3em; margin: 0; color: #b4bac3; }
+  .td-cap b { color: #eceef1; }
+  .td-banner { position: fixed; top: 14px; left: 50%; width: min(360px, calc(100% - 32px)); transform: translate(-50%, -160%); transition: transform .45s cubic-bezier(.2,.9,.3,1.2);
+               display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 18px; background: rgba(40,44,50,.96); color: #eceef1; box-shadow: 0 10px 30px rgba(0,0,0,.4); border: 0; text-align: left; font: inherit; cursor: pointer; }
+  .td-banner.show { transform: translate(-50%, 0); }
+  .td-banner .ic { flex: none; width: 38px; height: 38px; border-radius: 9px; background: #3cbf9b; color: #06231b; display: grid; place-items: center; font-weight: 800; }
+  .td-banner .bt { font-size: 12px; color: #9aa1ab; } .td-banner .bm { font-weight: 600; font-size: 15px; }
+  /* simulated dock camera: a bike rolls in, the dock's camera flashes, the photo appears */
+  .cam-stage { position: relative; width: 320px; height: 230px; max-width: 100%; overflow: hidden; }
+  .cs-ground { position: absolute; left: 0; right: 0; bottom: 18px; height: 3px; background: #2a3038; border-radius: 2px; }
+  .cs-dock { position: absolute; right: 30px; bottom: 21px; width: 70px; height: 190px; border-radius: 16px 16px 6px 6px; background: #20262d; border: 2px solid #3a414b; }
+  .cs-lens { position: absolute; top: 12px; left: 50%; width: 26px; height: 26px; margin-left: -13px; border-radius: 50%; background: #101316; border: 3px solid #8a909a; }
+  .cs-lens::after { content: ""; position: absolute; inset: 5px; border-radius: 50%; background: #1c2840; box-shadow: inset 0 0 0 2px #84a8f0; }
+  .cs-rec { position: absolute; top: 8px; right: 8px; width: 7px; height: 7px; border-radius: 50%; background: #f07a72; opacity: 0; }
+  .cam-on .cs-rec { animation: csBlink .8s steps(2) infinite; }
+  @keyframes csBlink { 50% { opacity: 1; } }
+  .cs-screen { position: absolute; top: 52px; left: 8px; right: 8px; height: 34px; border-radius: 6px; background: #0e1f1a; border: 1px solid #3cbf9b; color: #3cbf9b; font-size: 11px; font-weight: 700; display: grid; place-items: center; }
+  .cs-bike { position: absolute; left: 0; bottom: 21px; width: 150px; height: 92px; transform: translateX(-180px); transition: transform 1.6s cubic-bezier(.3,.1,.2,1); }
+  .cam-in .cs-bike { transform: translateX(110px); }
+  .cs-flash { position: fixed; inset: 0; background: #fff; opacity: 0; pointer-events: none; z-index: 70; }
+  .cam-flash .cs-flash { animation: csFlash .5s ease-out; }
+  @keyframes csFlash { 0% { opacity: .9; } 100% { opacity: 0; } }
+  .cs-shot { width: min(300px, 100%); background: #eceef1; color: #15191f; padding: 8px 8px 10px; border-radius: 10px; box-shadow: 0 12px 30px rgba(0,0,0,.45); transform: rotate(-2deg) scale(.9); opacity: 0; transition: all .5s ease; }
+  .cs-shot.show { opacity: 1; transform: rotate(-2deg) scale(1); }
+  .cs-shot img { display: block; width: 100%; border-radius: 6px; } .cs-shot p { margin: 6px 2px 0; font-size: 13px; font-weight: 600; }
+  .cam-demo .btn { margin-top: 4px; }
+  @media (prefers-reduced-motion: reduce) { .cs-bike, .cs-shot { transition: none; } .cam-flash .cs-flash { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { .td-phone, .td-banner { transition: none; } .tapped .td-wave { animation: none; opacity: .6; } }
+  .thumb { border: 0; padding: 0; background: none; cursor: zoom-in; display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 13px; }
+  .thumb img { width: 44px; height: 33px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
+  .photo-view { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.8); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; cursor: zoom-out; }
+  .photo-view img { max-width: 100%; max-height: 80vh; border-radius: 12px; } .photo-view p { color: #fff; margin: 0; font-size: 14px; }
+  .mycode { font-size: 13px; color: var(--ink-3); margin: -18px 0 24px; }
+  .ops select { font: inherit; font-size: 14px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
+
   @media (max-width: 680px) {
     .topbar-inner { gap: 10px; }
     #liveText { display: none; }
@@ -214,24 +320,39 @@
         <path d="M10 8v18" stroke="var(--brand-ink)" stroke-width="2.6" stroke-linecap="round"/><circle cx="20" cy="19" r="6.5" fill="none" stroke="var(--brand-ink)" stroke-width="2.6"/><circle cx="20" cy="19" r="1.6" fill="var(--brand-ink)"/></svg>
       <span class="word">DockLink</span>
     </div>
-    <h1>Welcome back</h1>
-    <p class="lead">Connect to your DockLink network to unlock bikes and manage your docks.</p>
+    <h1>Sign in</h1>
+    <p class="lead">Riders park and unlock their own bike. Operators manage every dock.</p>
+    <p class="note-ok hidden" id="signedOutNote">You’re signed out.</p>
+    <div class="role-switch" role="group" aria-label="Sign in as">
+      <button type="button" data-role="rider" aria-pressed="true">Rider</button>
+      <button type="button" data-role="operator" aria-pressed="false">Operator</button>
+    </div>
     <form id="signinForm" autocomplete="on">
-      <div class="field">
-        <label for="pass">Access key</label>
-        <input id="pass" type="password" autocomplete="current-password" placeholder="Enter your access key">
+      <div class="field"><label for="email">Email</label>
+        <input id="email" type="email" autocomplete="username" placeholder="you@docklink.demo"></div>
+      <div class="field"><label for="pw">Password</label>
+        <input id="pw" type="password" autocomplete="current-password" placeholder="Your password"></div>
+      <label class="check"><input type="checkbox" id="demoMode"> Use simulated docks (demo, no hardware needed)</label>
+      <div class="field" id="keyField">
+        <label for="pass">Network access key</label>
+        <input id="pass" type="password" autocomplete="off" placeholder="Dashboard access key">
       </div>
+      <p class="note-ok hidden" id="keyRemembered">Network key remembered for this session.</p>
       <div class="form-error hidden" id="signinError"></div>
       <details class="adv">
         <summary>Connection settings</summary>
         <div class="field"><label for="url">Server address</label>
           <input id="url" value="wss://s5d81001.ala.us-east-1.emqxsl.com:8084/mqtt"></div>
-        <div class="field"><label for="user">Account</label><input id="user" value="dashboard" autocomplete="username"></div>
+        <div class="field"><label for="user">Network account</label><input id="user" value="dashboard" autocomplete="off"></div>
       </details>
-      <button class="btn btn-primary btn-block" type="submit" id="connectBtn">Connect</button>
+      <button class="btn btn-primary btn-block" type="submit" id="connectBtn">Sign in</button>
     </form>
-    <div class="or">or</div>
-    <button class="btn btn-ghost btn-block" id="demoBtn" type="button">Try the demo</button>
+    <div class="demo-accts">
+      <p>Demo accounts (prototype only). Tap one to fill it in:</p>
+      <button type="button" class="acct" data-fill="alex@docklink.demo"><b>Alex · Rider</b><span>alex@docklink.demo · ride-alex</span></button>
+      <button type="button" class="acct" data-fill="sam@docklink.demo"><b>Sam · Rider</b><span>sam@docklink.demo · ride-sam</span></button>
+      <button type="button" class="acct" data-fill="ops@docklink.demo"><b>Operator</b><span>ops@docklink.demo · ops-docklink</span></button>
+    </div>
   </div>
 </section>
 
@@ -244,11 +365,8 @@
           <path d="M10 8v18" stroke="var(--brand-ink)" stroke-width="2.6" stroke-linecap="round"/><circle cx="20" cy="19" r="6.5" fill="none" stroke="var(--brand-ink)" stroke-width="2.6"/><circle cx="20" cy="19" r="1.6" fill="var(--brand-ink)"/></svg>
         <span class="word">DockLink</span>
       </div>
-      <nav class="tabs" role="tablist">
-        <button class="tab" role="tab" data-view="rider" aria-selected="true">Rider</button>
-        <button class="tab" role="tab" data-view="operator" aria-selected="false">Operator</button>
-      </nav>
       <div class="spacer"></div>
+      <div class="who"><b id="whoName"></b><span class="role-pill" id="whoRole"></span></div>
       <div class="live" id="live"><i></i><span id="liveText">Connecting</span></div>
       <button class="linkbtn" id="signoutBtn">Sign out</button>
     </div>
@@ -258,19 +376,20 @@
   <!-- Rider -->
   <main class="rider" id="view-rider">
     <div id="riderForm">
-      <h1>Unlock a bike</h1>
-      <p class="sub">Choose your dock and enter the 4-digit trip code from your booking.</p>
-      <p class="step-label">1 · Choose a dock</p>
-      <div class="docks" id="dockPicker"></div>
-      <p class="step-label">2 · Trip code</p>
-      <div class="code-row" id="codeRow">
-        <input class="digit" inputmode="numeric" aria-label="Digit 1" autocomplete="one-time-code">
-        <input class="digit" inputmode="numeric" aria-label="Digit 2">
-        <input class="digit" inputmode="numeric" aria-label="Digit 3">
-        <input class="digit" inputmode="numeric" aria-label="Digit 4">
+      <h1 id="riderHello">Hi</h1>
+      <p class="sub">Return your bike at any free dock, then enter the code on that dock’s screen. Only you can unlock it after that.</p>
+      <div id="myBike"></div>
+      <p class="mycode" id="myCode"></p>
+      <p class="step-label" id="dockListLabel">Docks for you</p>
+      <div class="docks" id="dockList"></div>
+      <p class="step-label">At the dock</p>
+      <div class="soon" id="atDockTools">
+        <button type="button" tabindex="-1" class="info-feat" id="nfcBtn"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg><span><span class="lbl">Tap your phone on the dock</span><br><span id="nfcHint">hold your phone near the dock’s NFC sticker: this page opens at that dock</span></span><span class="sm hidden" id="nfcGo">Scan</span></button>
       </div>
-      <p class="hint">Your trip code is in your booking confirmation.</p>
-      <button class="btn btn-primary btn-block" id="unlockBtn" disabled>Unlock bike</button>
+      <p class="step-label">Coming next</p>
+      <div class="soon">
+        <button type="button" disabled id="camBtn"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3l2-3h6l2 3h3v12H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span><span class="lbl">A camera in the dock</span><br><span id="camHint">photos on return and on tamper, no phone needed</span></span><span class="sm" id="camGo">Soon</span></button>
+      </div>
     </div>
     <div class="result hidden" id="riderResult"></div>
   </main>
@@ -282,6 +401,7 @@
         <h1>Overview</h1>
         <p class="sub">Live status of every dock in your network.</p>
       </div>
+      <a class="btn btn-ghost btn-sm" href="docks.html" target="_blank" rel="noopener">Dock QR / NFC tags</a>
       <div class="demo-ctl hidden" id="demoCtl">
         <button class="btn btn-ghost btn-sm" data-sim="tamper">Simulate tamper</button>
         <button class="btn btn-ghost btn-sm" data-sim="battery">Simulate low battery</button>
@@ -293,7 +413,7 @@
     <section class="panel">
       <div class="panel-h"><h2>Docks</h2></div>
       <table>
-        <thead><tr><th>Dock</th><th>Status</th><th>Connection</th><th>Battery</th><th>Last check-in</th></tr></thead>
+        <thead><tr><th>Dock</th><th>Status</th><th>Parked by</th><th>Connection</th><th>Battery</th><th>Camera</th><th>Last check-in</th><th>Action</th></tr></thead>
         <tbody id="dockRows"></tbody>
       </table>
     </section>
@@ -303,6 +423,31 @@
     </section>
     <details class="tech"><summary>Technical log</summary><pre id="techlog"></pre></details>
   </main>
+  <div class="tap-demo hidden" id="tapDemo" role="dialog" aria-label="NFC tap demo">
+    <button class="x" id="tapClose" aria-label="Close the demo">×</button>
+    <button class="td-banner" id="tapBanner"><span class="ic">D</span><span><span class="bt">NFC tag · now</span><br><span class="bm" id="tapBannerText">Open in DockLink</span></span></button>
+    <div class="tap-stage" id="tapStage">
+      <div class="td-dock"><div class="td-screen" id="tapScreen">FREE</div><div class="td-tag">NFC</div></div>
+      <span class="td-wave"></span><span class="td-wave w2"></span>
+      <div class="td-phone"><div class="ps">Phone<br>unlocked</div></div>
+    </div>
+    <p class="td-cap" id="tapCap"></p>
+  </div>
+  <div class="tap-demo cam-demo hidden" id="camDemo" role="dialog" aria-label="Dock camera demo">
+    <button class="x" id="camClose" aria-label="Close the demo">×</button>
+    <div class="cam-stage" id="camStage">
+      <div class="cs-ground"></div>
+      <svg class="cs-bike" viewBox="0 0 150 92" aria-hidden="true"><g fill="none" stroke="#b4bac3" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="30" cy="62" r="26"/><circle cx="120" cy="62" r="26"/>
+        <path d="M30 62 L58 26 L102 26 L120 62 M58 26 L74 62 L102 26 M74 62 L30 62 M52 16 L66 16 M58 26 L55 16 M102 26 L98 12 L110 10"/></g></svg>
+      <div class="cs-dock"><div class="cs-lens"></div><span class="cs-rec"></span><div class="cs-screen" id="camScreen">FREE</div></div>
+    </div>
+    <p class="td-cap" id="camCap"></p>
+    <div class="cs-shot" id="camShot"><img id="camImg" alt="Photo taken by the dock's camera"><p id="camShotCap"></p></div>
+    <button class="btn btn-primary hidden" id="camDone">Done</button>
+    <div class="cs-flash"></div>
+  </div>
+  <div class="photo-view hidden" id="photoView" role="dialog" aria-label="Parking photo"><img id="photoViewImg" alt=""><p id="photoViewCap"></p></div>
 </div>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -314,6 +459,14 @@
     bay1: { name: "Dock 1", where: "Main station" },
     bay2: { name: "Dock 2", where: "Satellite station" },
   };
+  // Demo accounts for the prototype. Each rider has their own trip code (one of the server's TRIP_CODES),
+  // and the dashboard always sends the signed-in rider's own code: a rider never types someone else's.
+  const ACCOUNTS = [
+    { email: "alex@docklink.demo", pw: "ride-alex", role: "rider", name: "Alex", code: "4821" },
+    { email: "sam@docklink.demo", pw: "ride-sam", role: "rider", name: "Sam", code: "1234" },
+    { email: "ops@docklink.demo", pw: "ops-docklink", role: "operator", name: "Operator", code: "7777" },
+  ];
+  const RIDERS = ACCOUNTS.filter((a) => a.role === "rider");
   const OFFLINE_AFTER_S = 60;
   const REPLY_TIMEOUT_MS = 8000;
   const DEMO_CODES = ["4821", "1234", "7777", "2580"];
@@ -321,8 +474,14 @@
   // ---------- state ----------
   const bays = {};                 // id -> state payload from dock/<id>/state
   let client = null, demo = false, demoTimer = null;
-  let view = "rider", selectedDock = null;
+  let me = null;                   // the signed-in account
+  let role = "rider";              // role chosen on the sign-in page
+  let accessKey = "";              // network key, kept in memory only (never stored)
   let pendingUnlock = null;        // { id, timer }
+  // dock link: index.html?dock=bay2 (from the dock's QR code or NFC sticker) = "I'm standing at Dock 2"
+  let atDock = (() => { try { const d = new URLSearchParams(location.search).get("dock"); return d && DOCKS[d] ? d : null; } catch { return null; } })();
+  const photos = {};               // dock id -> { by, at, image } from the retained dock/<id>/photo
+  let nfcReader = null;            // kept so the browser doesn't stop the scan
   const clearing = new Set();
   // one timer per dock with a clear request waiting for the server's reply. if no reply comes within
   // REPLY_TIMEOUT_MS the button comes back, otherwise one lost reply left it stuck on "Clearing…" until a reload (nov 24)
@@ -333,11 +492,21 @@
   }
   const feed = [];
   const cache = {};
+  const opUnlocking = {};          // dock id -> timer, for an operator unlock waiting for the server's reply
 
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const dockName = (id) => (DOCKS[id] ? DOCKS[id].name : id);
   const allIds = () => Array.from(new Set([...Object.keys(DOCKS), ...Object.keys(bays)])).sort();
+  const accountOf = (email) => ACCOUNTS.find((a) => a.email === email);
+
+  // ---------- who parked where: the SERVER decides it (state.owner = the owner's name, never a code) ----------
+  const ownerName = (id) => (bays[id] && bays[id].owner) || null;
+  const claimPending = (id) => !!(bays[id] && bays[id].claim_pending);
+  const accountByName = (n) => ACCOUNTS.find((a) => a.name === n);
+  const claimErr = {};             // dock id -> last claim error, shown under its code box
+  const claiming = {};             // dock id -> timer, for a claim waiting for the server's reply
+  const demoClaims = {};           // demo only: dock id -> { code, tries }. live, the codes only exist on the server
 
   // ---------- helpers ----------
   function tech(msg) {
@@ -369,24 +538,26 @@
     if (s.last_seen && (Date.now() - Date.parse(s.last_seen)) / 1000 > OFFLINE_AFTER_S) return false;
     return true;
   }
+  const stateOf = (s) => (s && s.state ? s.state.toUpperCase() : "");
   // What a dock means to people, in plain words.
   function status(s) {
-    if (!s) return { label: "Waiting for data", cls: "x", rider: "Not available", dot: "x" };
-    if (!isOnline(s)) return { label: "Offline", cls: "x", rider: "Not available right now", dot: "x" };
-    if (s.alarm || (s.state || "").toUpperCase() === "ALARM") return { label: "Tamper alarm", cls: "r", rider: "Out of service", dot: "r" };
-    switch ((s.state || "").toUpperCase()) {
-      case "LOCKED":   return { label: s.occupied === false ? "Empty" : "Locked", cls: s.occupied === false ? "x" : "g", rider: s.occupied === false ? "No bike at this dock" : "Bike ready", dot: s.occupied === false ? "x" : "g" };
-      case "AVAILABLE": return { label: "Empty", cls: "x", rider: "No bike at this dock", dot: "x" };
-      case "UNLOCKED": return { label: "Unlocked", cls: "b", rider: "In use", dot: "a" };
-      default:         return { label: title(s.state || "Unknown"), cls: "a", rider: "Not available right now", dot: "a" };
+    if (!s) return { label: "Waiting for data", cls: "x", dot: "x" };
+    if (!isOnline(s)) return { label: "Offline", cls: "x", dot: "x" };
+    if (s.alarm || stateOf(s) === "ALARM") return { label: "Tamper alarm", cls: "r", dot: "r" };
+    switch (stateOf(s)) {
+      case "LOCKED":    return { label: "Locked", cls: "g", dot: "g" };
+      case "AVAILABLE": return { label: "Empty", cls: "x", dot: "x" };
+      case "UNLOCKED":  return { label: "Unlocked", cls: "b", dot: "a" };
+      default:          return { label: title(s.state || "Unknown"), cls: "a", dot: "a" };
     }
   }
   const phrase = (label) => ({
-    "Locked": "is locked", "Unlocked": "was unlocked", "Empty": "is empty: the bike was taken",
+    "Locked": "is locked", "Unlocked": "was unlocked", "Empty": "is empty",
     "Tamper alarm": "reported a tamper alarm", "Offline": "went offline", "Waiting for data": "is waiting for data",
   }[label] || "is now " + label.toLowerCase());
   const title = (w) => String(w).toLowerCase().replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
-  const canUnlock = (s) => isOnline(s) && !s.alarm && (s.state || "").toUpperCase() === "LOCKED" && s.occupied !== false;
+  const canUnlock = (s) => isOnline(s) && !s.alarm && stateOf(s) === "LOCKED";
+  const isFree = (s) => isOnline(s) && !s.alarm && stateOf(s) === "AVAILABLE";
   function battery(s) {
     const v = s && s.battery_v;
     if (typeof v !== "number") return { text: "Unknown", pct: 0, low: false, none: true };
@@ -399,28 +570,72 @@
   }
 
   // ---------- rendering ----------
-  function render() { renderRider(); renderOperator(); }
+  function render() { if (!me) return; if (me.role === "rider") renderRider(); else renderOperator(); }
 
   function renderRider() {
     const ids = allIds();
-    if (selectedDock && !canUnlock(bays[selectedDock])) selectedDock = null;
-    const anyReady = ids.some((id) => canUnlock(bays[id]));
-    const html = ids.map((id, i) => {
-      const s = bays[id], st = status(s), ok = canUnlock(s);
-      const num = (DOCKS[id] && DOCKS[id].name.replace(/\D/g, "")) || i + 1;
-      return `<button class="dock-opt" data-dock="${esc(id)}" aria-pressed="${selectedDock === id}" ${ok ? "" : "disabled"}>
-        <span class="dock-num">${esc(num)}</span>
-        <span><span class="t">${esc(dockName(id))}</span><br><span class="s"><span class="dot ${st.dot}"></span>${esc(st.rider)}</span></span>
-        <span class="radio"></span></button>`;
-    }).join("") + (anyReady ? "" : `<div class="empty-note">No bikes are available right now. Please check again in a few minutes.</div>`);
-    setIfChanged($("dockPicker"), "picker", html);
-    updateUnlockBtn();
-  }
+    const myBay = ids.find((id) => ownerName(id) === me.name);
+    let card;
+    if (myBay && bays[myBay] && (bays[myBay].alarm || stateOf(bays[myBay]) === "ALARM")) {
+      const busy = clearing.has(myBay);
+      card = `<div class="card mine" style="border-color:var(--red);box-shadow:0 0 0 3px var(--red-soft)"><h2>Alarm at your dock (${esc(dockName(myBay))})</h2>
+        <p>The dock felt someone moving or forcing your bike. If it was you, you can clear the alarm. The operator can see who cleared it.</p>
+        <button class="btn btn-danger btn-block" data-riderclear="${esc(myBay)}" ${busy ? "disabled" : ""}>${busy ? "Clearing…" : "It was me: clear the alarm"}</button></div>`;
+    } else if (myBay) {
+      const s = bays[myBay], st = status(s), ok = canUnlock(s);
+      const note = ok ? "It’s locked and safe. Unlock it when you’re ready to ride."
+        : stateOf(s) === "UNLOCKED" ? "It’s unlocked: take your bike now. The dock relocks after 30 s if it isn’t removed."
+        : `This dock is ${st.label.toLowerCase()} right now, so it can’t be unlocked yet.`;
+      const ph = photos[myBay];
+      card = `<div class="card mine"><h2>Your bike is at ${esc(dockName(myBay))}</h2><p>${esc(note)}</p>
+        <button class="btn btn-primary btn-block" data-unlock="${esc(myBay)}" ${ok && !pendingUnlock ? "" : "disabled"}>Unlock my bike</button>
+        ${ph ? `<img class="park-photo" src="${esc(ph.image)}" alt="Photo of your parked bike"><p class="photo-cap">Photo added ${esc(ago(ph.at).toLowerCase())}. The operator can see it.</p>` : ""}
+        ${stateOf(s) === "LOCKED" ? `<label class="btn btn-ghost btn-block photo-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3l2-3h6l2 3h3v12H4z"/><circle cx="12" cy="13" r="3.5"/></svg>${ph ? "Retake the photo" : "Add a photo of your bike"}<input type="file" accept="image/*" capture="environment" data-photo="${esc(myBay)}" hidden></label>` : ""}</div>`;
+    } else {
+      // at a dock (QR / NFC link): only that dock matters
+      const pick = (list) => atDock ? list.filter((id) => id === atDock) : list;
+      const waiting = pick(ids.filter((id) => claimPending(id)));
+      const free = pick(ids.filter((id) => isFree(bays[id])));
+      const rows = waiting.map((id) => `<div class="claim-row"><span><span class="t">${esc(dockName(id))}</span><br><span class="s">a bike was just returned here</span></span>
+          <input inputmode="numeric" maxlength="4" placeholder="0000" data-claimcode="${esc(id)}" aria-label="Code on ${esc(dockName(id))}’s screen">
+          <button class="btn btn-primary btn-sm" data-claim="${esc(id)}" ${claiming[id] ? "disabled" : ""}>${claiming[id] ? "Checking…" : "Claim"}</button>
+          ${claimErr[id] ? `<p class="err">${esc(claimErr[id])}</p>` : ""}
+          <button class="linkbtn" data-showcode="${esc(id)}">Code gone? Show it again on the dock</button></div>`).join("");
+      const demoBtns = demo ? free.map((id) => `<button class="btn btn-ghost btn-sm" data-demoreturn="${esc(id)}">Demo: return a bike at ${esc(dockName(id))}</button>`).join(" ") : "";
+      const here = atDock ? `<div class="at-dock">You’re at <b>${esc(dockName(atDock))}</b>${bays[atDock] ? ` (${esc(status(bays[atDock]).label.toLowerCase())})` : ""}<button class="linkbtn" data-leavedock>Not here?</button></div>` : "";
+      const busyHere = atDock && !free.length && !waiting.length;
+      card = `<div class="card"><h2>Park your bike</h2>${here}
+        ${busyHere ? `<p class="empty-note">${esc(dockName(atDock))} already holds a bike. Use another dock.</p>` : ""}
+        <ol class="steps-mini"><li>Put your bike in a free dock${free.length ? ` (${esc(free.map(dockName).join(", "))})` : ""} and press its return button.</li>
+        <li>The dock’s screen shows a 4-digit code: enter it below within 2 minutes.</li></ol>
+        <div class="park-list">${rows || `<div class="empty-note">${free.length ? "Waiting for you to return your bike at a dock…" : "No free docks right now. Please check again in a few minutes."}</div>`}</div>
+        ${demoBtns ? `<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">${demoBtns}</div>` : ""}</div>`;
+    }
+    // don't rebuild the card while the rider is typing a code into it
+    const typing = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.claimcode;
+    if (!typing) setIfChanged($("myBike"), "myBike", card);
+    $("myCode").textContent = `Signed in as ${me.email}. Your trip code ${me.code} is sent for you when you claim or unlock.`;
 
-  function codeValue() { return Array.from(document.querySelectorAll(".digit")).map((d) => d.value).join(""); }
-  function updateUnlockBtn() {
-    $("unlockBtn").disabled = !(selectedDock && /^\d{4}$/.test(codeValue()) && !pendingUnlock);
-    $("unlockBtn").textContent = selectedDock ? `Unlock ${dockName(selectedDock)}` : "Unlock bike";
+    // privacy: a rider never sees which dock holds another rider's bike. only their own dock,
+    // free docks and docks waiting for a claim (they may have just returned there)
+    // at a dock (QR / NFC link): only that dock, whatever is in it ("In use" never says whose bike it is)
+    const visible = atDock ? [atDock] : ids.filter((id) => ownerName(id) === me.name || isFree(bays[id]) || claimPending(id));
+    $("dockListLabel").textContent = atDock ? "This dock" : "Docks for you";
+    const list = !visible.length ? `<div class="empty-note">No free docks right now. Please check again in a few minutes.</div>` : visible.map((id) => {
+      const s = bays[id], st = status(s), owner = ownerName(id);
+      let tag, tagCls = "";
+      if (owner === me.name) { tag = "Your bike"; tagCls = "me"; }
+      else if (owner) { tag = "In use"; tagCls = "other"; }
+      else if (claimPending(id)) { tag = "Waiting to be claimed"; tagCls = "other"; }
+      else if (isFree(s)) tag = "Free";
+      else if (canUnlock(s)) { tag = "Unclaimed: ask staff"; tagCls = "other"; }
+      else tag = st.label;
+      if (id === atDock && tag === "Free") tag = "You’re here";
+      return `<div class="dock-line"><span class="dock-num">${esc((DOCKS[id] && DOCKS[id].name.replace(/\D/g, "")) || "?")}</span>
+        <span><span class="t">${esc(dockName(id))}</span><br><span class="s"><span class="dot ${st.dot}"></span>${esc(st.label)}</span></span>
+        <span class="tag ${tagCls}">${esc(tag)}</span></div>`;
+    }).join("");
+    setIfChanged($("dockList"), "dockList", list + (atDock ? `<button class="linkbtn" data-leavedock>Show all docks</button>` : ""));
   }
 
   function showResult(kind, heading, text, button) {
@@ -439,9 +654,8 @@
   function resetRider() {
     $("riderResult").classList.add("hidden");
     $("riderForm").classList.remove("hidden");
-    document.querySelectorAll(".digit").forEach((d) => (d.value = ""));
-    selectedDock = null; cache.picker = null;
-    renderRider();
+    cache.myBike = null; cache.dockList = null;
+    render();
   }
 
   function renderOperator() {
@@ -471,12 +685,18 @@
       const batt = !s || b.none ? `<span class="muted">Unknown</span>`
         : b.plugged ? `<span class="batt muted">Plugged in (no battery)</span>`
         : `<span class="batt ${b.low ? "low" : ""}" title="${b.v.toFixed(2)} V"><span class="bar"><i style="width:${b.pct}%"></i></span>${b.pct}%${b.low ? " · Low" : ""}</span>`;
+      const owner = ownerName(id);
+      const opts = [`<option value="">${claimPending(id) ? "Waiting for claim" : "Nobody"}</option>`]
+        .concat(RIDERS.map((r) => `<option value="${esc(r.code)}" ${owner === r.name ? "selected" : ""}>${esc(r.name)}</option>`)).join("");
       return `<tr>
         <td><div class="dname">${esc(dockName(id))}</div><div class="dwhere">${esc(where)}</div></td>
         <td data-l="Status"><span class="pill ${st.cls}">${esc(st.label)}</span></td>
+        <td data-l="Parked by"><select data-owner="${esc(id)}" aria-label="Who parked at ${esc(dockName(id))}">${opts}</select></td>
         <td data-l="Connection"><span class="conn"><span class="dot ${on ? "g" : "x"}"></span>${s ? (on ? "Online" : "Offline") : "No data yet"}</span></td>
         <td data-l="Battery">${batt}</td>
+        <td data-l="Camera">${photos[id] ? `<button class="thumb" data-viewphoto="${esc(id)}" aria-label="See the parking photo at ${esc(dockName(id))}"><img src="${esc(photos[id].image)}" alt="">by ${esc(photos[id].by)}</button>` : `<span class="muted">No photo</span>`}</td>
         <td data-l="Last check-in" class="ago" data-seen="${esc(s ? s.last_seen : "")}">${esc(s ? ago(s.last_seen) : "Never")}</td>
+        <td data-l="Action">${canUnlock(s) ? `<button class="btn btn-ghost btn-sm" data-opunlock="${esc(id)}" ${opUnlocking[id] ? "disabled" : ""}>${opUnlocking[id] ? "Unlocking…" : "Unlock"}</button>` : `<span class="muted">—</span>`}</td>
       </tr>`;
     }).join("");
     const key = rows.replace(/<td data-l="Last check-in"[^>]*>[^<]*<\/td>/g, "");
@@ -498,22 +718,53 @@
       const a = status(prev).label, b = status(s).label;
       if (a !== b) addFeed(`${dockName(id)} ${phrase(b)}.`);
       if (!prev.low_battery && s.low_battery) addFeed(`${dockName(id)} battery is low.`);
+      if (!prev.claim_pending && s.claim_pending) addFeed(`A bike was returned at ${dockName(id)}: waiting for its rider to claim it.`);
+      if ((prev.owner || null) !== (s.owner || null)) addFeed(s.owner ? `${dockName(id)} now holds ${s.owner}’s bike.` : `${dockName(id)} no longer has an owner.`);
+      if (me && s.owner === me.name && prev.owner !== me.name) toast(`Your bike is parked and locked at ${dockName(id)}`);
     } else {
-      addFeed(`${dockName(id)} connected (${status(s).label.toLowerCase()}).`);
+      addFeed(`${dockName(id)} connected (${status(s).label.toLowerCase()}${s.owner ? ", " + s.owner + "’s bike" : ""}).`);
     }
+    if (!s.claim_pending) delete claimErr[id];
+    render();
+  }
+
+  function onPhoto(id, text) {
+    // an empty retained message = the server deleted the photo (the bike left the dock)
+    if (!text) { if (photos[id]) { delete photos[id]; render(); } return; }
+    let p; try { p = JSON.parse(text); } catch { return; }
+    if (!p || typeof p.image !== "string" || !p.image.startsWith("data:image/jpeg;base64,")) return;
+    const fresh = !photos[id] || photos[id].at !== p.at;
+    photos[id] = p;
+    if (fresh) addFeed(`${p.by || "A rider"} added a parking photo at ${dockName(id)}.`);
     render();
   }
 
   function onReply(id, r) {
     if (r.action === "unlock") {
       addFeed(`Unlock request at ${dockName(id)} ${r.ok ? "accepted" : "refused" + (r.reason ? " (" + r.reason + ")" : "")}.`);
+      if (opUnlocking[id]) {
+        clearTimeout(opUnlocking[id]); delete opUnlocking[id]; cache.rowsKey = null;
+        toast(r.ok ? `${dockName(id)} unlocked by the operator` : `Couldn’t unlock ${dockName(id)}: ${r.reason || "refused"}`);
+      }
       if (pendingUnlock && pendingUnlock.id === id) {
         clearTimeout(pendingUnlock.timer); pendingUnlock = null;
         if (r.ok) showResult("ok", `${dockName(id)} is unlocked`, "Take your bike now. The dock locks again by itself if the bike isn't removed.", "Done");
-        else showResult("bad", "We couldn't unlock this dock", riderReason(r.reason), "Try again");
+        else showResult("bad", "We couldn't unlock your bike", riderReason(r.reason), "Back");
       }
+    } else if (r.action === "claim") {
+      clearTimeout(claiming[id]); delete claiming[id];
+      if (r.ok) { delete claimErr[id]; addFeed(`${me ? me.name : "A rider"} claimed the bike at ${dockName(id)}.`); }
+      else claimErr[id] = riderReason(r.reason);
+      cache.myBike = null;
+    } else if (r.action === "photo") {
+      toast(r.ok ? "Photo saved. The operator can see it." : `Couldn’t save the photo: ${r.reason || "refused"}`);
+    } else if (r.action === "show_code") {
+      toast(r.ok ? `The code is back on ${dockName(id)}’s screen` : `No code waiting at ${dockName(id)}`);
+    } else if (r.action === "assign") {
+      toast(r.ok ? `Owner of ${dockName(id)} updated` : `Couldn’t change the owner: ${r.reason || "refused"}`);
+      cache.rowsKey = null;
     } else if (r.action === "clear_alarm") {
-      stopClearing(id);
+      stopClearing(id); cache.myBike = null;
       addFeed(`Alarm at ${dockName(id)} ${r.ok ? "cleared" : "not cleared" + (r.reason ? " (" + r.reason + ")" : "")}.`);
       toast(r.ok ? `Alarm cleared at ${dockName(id)}` : `Couldn't clear the alarm at ${dockName(id)}`);
     }
@@ -522,20 +773,28 @@
   function riderReason(reason) {
     const r = (reason || "").toLowerCase();
     // reasons come from why_not_unlock() in server/server.py
-    if (r.includes("invalid")) return "That trip code wasn't recognised. Check the code in your booking and try again.";
-    if (r.includes("in progress")) return "This trip code is already being used for a ride in progress.";
-    if (r.includes("empty")) return "There's no bike at this dock right now. Please choose another dock.";
-    if (r.includes("offline")) return "This dock isn't connected right now. Please choose another dock.";
-    if (r.includes("alarm")) return "This dock is out of service right now. Please choose another dock.";
+    if (r.includes("wrong code")) return "That’s not the code on the dock’s screen. Check it and try again.";
+    if (r.includes("expired")) return "The code expired. Tap “Show it again on the dock” for a fresh look.";
+    if (r.includes("too many")) return "Too many wrong codes. Please ask an operator for help.";
+    if (r.includes("another dock")) return "You already have a bike parked in another dock.";
+    if (r.includes("waiting to be claimed")) return "No bike is waiting to be claimed at this dock.";
+    if (r.includes("belongs to another rider")) return "That bike belongs to another rider.";
+    if (r.includes("nobody has claimed")) return "Nobody has claimed this bike yet. Please ask an operator.";
+    if (r.includes("invalid")) return "Your trip code wasn't recognised by the server. Please contact support.";
+    if (r.includes("in progress")) return "Your trip code is already in use for a ride in progress.";
+    if (r.includes("empty")) return "There's no bike at this dock right now.";
+    if (r.includes("offline")) return "This dock isn't connected right now. Please try again in a moment.";
+    if (r.includes("alarm")) return "This dock is out of service right now. An operator has been alerted.";
     if (r.includes("already")) return "This dock is already being unlocked. Please wait a moment.";
     if (r.includes("unknown") || r.includes("wait")) return "This dock is still starting up. Please try again in a moment.";
     return reason ? `The dock said: ${reason}.` : "Something went wrong. Please try again.";
   }
 
   function handleMessage(topic, text) {
-    const m = topic.match(/^dock\/([^/]+)\/(state|reply)$/);
+    const m = topic.match(/^dock\/([^/]+)\/(state|reply|photo)$/);
     if (!m) return;
-    tech(`← ${topic} ${text}`);
+    tech(`← ${topic} ${text.length > 200 ? text.slice(0, 200) + "… (" + Math.round(text.length / 1024) + " KB)" : text}`);
+    if (m[2] === "photo") { onPhoto(m[1], text); return; }
     let data; try { data = JSON.parse(text); } catch { tech("  (not valid JSON, ignored)"); return; }
     if (m[2] === "state") onState(m[1], data); else onReply(m[1], data);
   }
@@ -543,33 +802,85 @@
   // ---------- outgoing ----------
   function send(id, payload) {
     const topic = `dock/${id}/request`, body = JSON.stringify(payload);
-    tech(`→ ${topic} ${body}${demo ? " (demo)" : ""}`);
+    tech(`→ ${topic} ${body.length > 200 ? body.slice(0, 200) + "… (" + Math.round(body.length / 1024) + " KB)" : body}${demo ? " (demo)" : ""}`);
     if (demo) return demoServer(id, payload);
     if (!client || !client.connected) { toast("Not connected. Please wait a moment and try again."); return false; }
     client.publish(topic, body, { qos: 1 });
     return true;
   }
 
-  // ---------- connection ----------
+  // ---------- sign in / sign out ----------
   function setLive(kind, text) { $("live").className = "live " + kind; $("liveText").textContent = text; }
-  function enterApp() { $("signin").classList.add("hidden"); $("app").classList.remove("hidden"); render(); }
+  function showError(msg) { const err = $("signinError"); err.textContent = msg; err.classList.remove("hidden"); }
+  function setRole(r) {
+    role = r;
+    document.querySelectorAll(".role-switch button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.role === r));
+  }
+  function updateKeyField() {
+    const needKey = !$("demoMode").checked && !(client && client.connected) && !accessKey;
+    $("keyField").classList.toggle("hidden", !needKey);
+    $("keyRemembered").classList.toggle("hidden", $("demoMode").checked || !(accessKey || (client && client.connected)));
+  }
 
-  function connect(e) {
+  function enterApp() {
+    $("signin").classList.add("hidden"); $("app").classList.remove("hidden");
+    $("whoName").textContent = me.name; $("whoRole").textContent = me.role === "rider" ? "Rider" : "Operator";
+    $("view-rider").classList.toggle("hidden", me.role !== "rider");
+    $("view-operator").classList.toggle("hidden", me.role !== "operator");
+    $("riderHello").textContent = `Hi, ${me.name}`;
+    $("demoStrip").classList.toggle("hidden", !demo);
+    $("demoCtl").classList.toggle("hidden", !demo);
+    Object.keys(cache).forEach((k) => delete cache[k]);
+    resetRider();
+    setNfcCard();
+    setCamCard();
+    if (me.role === "operator") renderOperator();
+  }
+
+  function signIn(e) {
     e.preventDefault();
-    const password = $("pass").value;
-    const err = $("signinError");
-    if (!password) { err.textContent = "Enter your access key."; err.classList.remove("hidden"); return; }
-    err.classList.add("hidden");
+    $("signinError").classList.add("hidden");
+    const email = $("email").value.trim().toLowerCase(), pw = $("pw").value;
+    const acct = accountOf(email);
+    if (!acct || acct.pw !== pw) { showError("That email and password don’t match a DockLink account."); return; }
+    if (acct.role !== role) { showError(`That’s a${acct.role === "operator" ? "n operator" : " rider"} account. Switch to “${acct.role === "operator" ? "Operator" : "Rider"}” above.`); return; }
+    const wantDemo = $("demoMode").checked;
+    if (wantDemo) {
+      if (client) { client.end(true); client = null; }
+      me = acct;
+      if (!demo) startDemo();
+      enterApp();
+      return;
+    }
+    if (demo) stopDemo();
+    if (client && client.connected) { me = acct; enterApp(); setLive("on", "Live"); return; }
+    const key = $("pass").value || accessKey;
+    if (!key) { showError("Enter the network access key once to connect to the live docks."); return; }
+    connect(key, acct);
+  }
+
+  function connect(key, acct) {
     $("connectBtn").disabled = true; $("connectBtn").textContent = "Connecting…";
     let opened = false;
+    if (client) { client.end(true); client = null; }
     client = mqtt.connect($("url").value.trim(), {
-      username: $("user").value.trim(), password,
+      username: $("user").value.trim(), password: key,
       clientId: "dashboard-" + Math.random().toString(16).slice(2, 8),
       reconnectPeriod: 3000, connectTimeout: 10000, clean: true,
     });
+    const done = () => { $("connectBtn").disabled = false; $("connectBtn").textContent = "Sign in"; };
+    function failSignin(msg) {
+      clearTimeout(giveUp);
+      showError(msg);
+      if (client) { client.end(true); client = null; }
+      accessKey = ""; done(); updateKeyField();
+    }
+    const giveUp = setTimeout(() => { if (!opened) failSignin("Couldn't reach the DockLink network. Check your internet connection."); }, 12000);
     client.on("connect", () => {
-      opened = true; enterApp(); setLive("on", "Live");
-      client.subscribe(["dock/+/state", "dock/+/reply"], { qos: 1 }, (er) => tech(er ? "Subscribe failed: " + er.message : "Subscribed to dock/+/state, dock/+/reply"));
+      clearTimeout(giveUp);
+      if (!opened) { opened = true; accessKey = key; $("pass").value = ""; me = acct; done(); enterApp(); }
+      setLive("on", "Live");
+      client.subscribe(["dock/+/state", "dock/+/reply", "dock/+/photo"], { qos: 1 }, (er) => tech(er ? "Subscribe failed: " + er.message : "Subscribed to dock/+/state, reply, photo"));
     });
     client.on("reconnect", () => opened && setLive("down", "Reconnecting"));
     client.on("offline", () => opened && setLive("down", "Offline"));
@@ -577,78 +888,108 @@
       tech("Error: " + er.message);
       if (!opened) {
         const auth = /not authori|bad user|password|auth/i.test(er.message);
-        failSignin(auth ? "That access key didn't work. Check it and try again." : "Couldn't reach the DockLink server. Check your internet connection.");
+        failSignin(auth ? "That network access key didn't work. Check it and try again." : "Couldn't reach the DockLink network. Check your internet connection.");
       }
     });
-    function failSignin(msg) {
-      clearTimeout(giveUp);
-      err.textContent = msg; err.classList.remove("hidden");
-      if (client) { client.end(true); client = null; }
-      $("connectBtn").disabled = false; $("connectBtn").textContent = "Connect";
-    }
-    const giveUp = setTimeout(() => { if (!opened) failSignin("Couldn't reach the DockLink server. Check your internet connection."); }, 12000);
-    client.on("connect", () => clearTimeout(giveUp));
     client.on("message", (t, p) => handleMessage(t, p.toString()));
   }
 
+  // Sign out keeps the network connection (so the next person signs in instantly) but forgets the user.
   function signOut() {
-    if (client) { client.end(true); client = null; }
-    stopDemo();
-    Object.keys(bays).forEach((k) => delete bays[k]);
-    feed.length = 0; renderFeed(); Object.keys(cache).forEach((k) => delete cache[k]);
+    me = null;
     if (pendingUnlock) { clearTimeout(pendingUnlock.timer); pendingUnlock = null; }
-    [...clearing].forEach(stopClearing);   // forget any clear still waiting, so the next sign-in starts clean
-    resetRider();
-    $("pass").value = ""; $("connectBtn").disabled = false; $("connectBtn").textContent = "Connect";
+    [...clearing].forEach(stopClearing);
     $("app").classList.add("hidden"); $("signin").classList.remove("hidden");
+    $("pw").value = ""; $("email").value = "";
+    $("signedOutNote").classList.remove("hidden");
+    $("signinError").classList.add("hidden");
+    updateKeyField();
   }
 
-  // ---------- demo (simulated server and docks) ----------
+  // ---------- demo (simulated server and docks, same rules as server.py) ----------
+  const demoCode = (code) => ACCOUNTS.find((a) => a.code === code);
   function demoSet(id, patch) {
-    const s = Object.assign({ online: true, alarm: false, low_battery: false, battery_v: 3.95 }, bays[id], patch, { last_seen: new Date().toISOString() });
+    const s = Object.assign({ online: true, alarm: false, low_battery: false, battery_v: 3.95, owner: null, claim_pending: false }, bays[id], patch, { last_seen: new Date().toISOString() });
     onState(id, s);
   }
   function startDemo() {
-    demo = true; enterApp();
-    $("demoStrip").classList.remove("hidden"); $("demoCtl").classList.remove("hidden");
+    demo = true;
+    Object.keys(bays).forEach((k) => delete bays[k]);
+    Object.keys(demoClaims).forEach((k) => delete demoClaims[k]);
+    Object.keys(photos).forEach((k) => delete photos[k]);
     setLive("demo", "Demo");
-    demoSet("bay1", { state: "LOCKED", battery_v: 0.3 });
-    demoSet("bay2", { state: "LOCKED", battery_v: 3.95 });
+    // Dock 1 holds Sam's bike (already claimed), Dock 2 is free
+    demoSet("bay1", { state: "LOCKED", battery_v: 0.3, owner: "Sam" });
+    demoSet("bay2", { state: "AVAILABLE", battery_v: 3.95 });
     demoTimer = setInterval(() => {      // heartbeats, like real docks every 30 s
       for (const id of Object.keys(bays)) if (bays[id].online !== false) bays[id].last_seen = new Date().toISOString();
-      renderOperator();
+      if (me && me.role === "operator") renderOperator();
     }, 5000);
-    toast("Demo started. Try trip code 4821.");
+    toast("Demo started: simulated docks.");
   }
   function stopDemo() {
     demo = false; clearInterval(demoTimer); demoTimer = null;
+    Object.keys(bays).forEach((k) => delete bays[k]);
     $("demoStrip").classList.add("hidden"); $("demoCtl").classList.add("hidden");
+  }
+  // demo only: someone docks a bike and presses the return button. a real dock would show the code on its screen
+  function demoReturn(id) {
+    const code = String(Math.floor(Math.random() * 10000)).padStart(4, "0");
+    demoClaims[id] = { code, tries: 0 };
+    demoSet(id, { state: "LOCKED", owner: null, claim_pending: true });
+    toast(`Demo: ${dockName(id)}’s screen now shows CODE ${code}`);
+    addFeed(`(demo) ${dockName(id)}’s screen shows CODE ${code}.`);
   }
   function demoServer(id, req) {
     setTimeout(() => {
-      const s = bays[id];
+      const s = bays[id] || {}, op = req.code === "7777";
       if (req.action === "unlock") {
         let reason = null;
-        if (!DEMO_CODES.includes(req.code)) reason = "invalid code";
-        else if (!isOnline(s)) reason = "bay offline";
-        else if (s.state === "AVAILABLE") reason = "bay is empty";
+        if (!demoCode(req.code)) reason = "invalid code";
+        else if (!isOnline(s)) reason = "bay is offline";
         else if (s.alarm) reason = "bay is in alarm";
+        else if (stateOf(s) === "AVAILABLE") reason = "bay is empty";
         else if (!canUnlock(s)) reason = "bay is already unlocked";
+        else if (!op && s.owner !== demoCode(req.code).name) reason = s.owner ? "this vehicle belongs to another rider" : "nobody has claimed this vehicle yet";
         onReply(id, { action: "unlock", ok: !reason, reason: reason || undefined });
         if (!reason) {
           demoSet(id, { state: "UNLOCKED" });
-          setTimeout(() => demoSet(id, { state: "AVAILABLE" }), 6000);   // bike taken: the dock is empty
-          setTimeout(() => demoSet(id, { state: "LOCKED" }), 26000);   // bike returned and locked
+          setTimeout(() => { onPhoto(id, ""); demoSet(id, { state: "AVAILABLE", owner: null, claim_pending: false }); }, 6000);   // bike taken: the dock is empty
         }
+      } else if (req.action === "claim") {
+        const c = demoClaims[id], rider = demoCode(req.rider);
+        let reason = null;
+        if (!rider || rider.role !== "rider") reason = "unknown rider";
+        else if (!c) reason = "no vehicle waiting to be claimed at this dock";
+        else if (c.tries >= 5) reason = "too many wrong codes, ask an operator";
+        else if (Object.entries(bays).some(([d, b]) => d !== id && b.owner === rider.name)) reason = "you already have a vehicle in another dock";
+        else if (req.code !== c.code) { c.tries++; reason = "wrong code"; }
+        onReply(id, { action: "claim", ok: !reason, reason: reason || undefined });
+        if (!reason) { delete demoClaims[id]; demoSet(id, { owner: rider.name, claim_pending: false }); }
+      } else if (req.action === "show_code") {
+        onReply(id, { action: "show_code", ok: !!demoClaims[id] });
+        if (demoClaims[id]) toast(`Demo: ${dockName(id)}’s screen shows CODE ${demoClaims[id].code}`);
+      } else if (req.action === "assign") {
+        const rider = req.rider ? demoCode(req.rider) : null;
+        const ok = req.operator === "7777" && !(rider && Object.entries(bays).some(([d, b]) => d !== id && b.owner === rider.name));
+        onReply(id, { action: "assign", ok, reason: ok ? undefined : "this rider already has a vehicle in another dock" });
+        if (ok) { delete demoClaims[id]; demoSet(id, { owner: rider ? rider.name : null, claim_pending: false }); }
+      } else if (req.action === "photo") {
+        const who = demoCode(req.code), ok = !!(who && s.owner === who.name);
+        onReply(id, { action: "photo", ok, reason: ok ? undefined : "only the rider who parked here can add a photo" });
+        if (ok) onPhoto(id, JSON.stringify({ by: who.name, at: new Date().toISOString(), image: req.image }));
       } else if (req.action === "clear_alarm") {
-        onReply(id, { action: "clear_alarm", ok: true });
-        demoSet(id, { state: "LOCKED", alarm: false });
+        const ok = op || (demoCode(req.code) && s.owner === demoCode(req.code).name);
+        onReply(id, { action: "clear_alarm", ok, reason: ok ? undefined : "only the owner or an operator can clear this alarm" });
+        if (ok) demoSet(id, { state: "LOCKED", alarm: false });
       }
-    }, 900);
+    }, 700);
     return true;
   }
   function simulate(kind) {
-    if (kind === "tamper") demoSet("bay2", { state: "ALARM", alarm: true });
+    const owned = ["bay2", "bay1"].find((d) => ownerName(d) && bays[d] && stateOf(bays[d]) === "LOCKED");
+    const target = owned || (bays.bay2 && stateOf(bays.bay2) === "LOCKED" ? "bay2" : "bay1");
+    if (kind === "tamper") demoSet(target, { state: "ALARM", alarm: true });
     if (kind === "battery") demoSet("bay2", { battery_v: 3.38, low_battery: true });
     if (kind === "offline") {
       const off = bays.bay2 && bays.bay2.online === false;
@@ -657,58 +998,209 @@
     }
   }
 
-  // ---------- events ----------
-  $("signinForm").addEventListener("submit", connect);
-  $("demoBtn").addEventListener("click", startDemo);
-  $("signoutBtn").addEventListener("click", signOut);
+  // ---------- rider actions (the server checks everything again) ----------
+  function claim(id) {
+    const box = document.querySelector(`[data-claimcode="${id}"]`);
+    const code = (box ? box.value : "").replace(/\D/g, "");
+    if (code.length !== 4) { claimErr[id] = "Enter the 4 digits shown on the dock’s screen."; cache.myBike = null; render(); return; }
+    if (!send(id, { action: "claim", code, rider: me.code })) return;
+    claiming[id] = setTimeout(() => { delete claiming[id]; claimErr[id] = "The server didn’t answer. Please try again."; cache.myBike = null; render(); }, REPLY_TIMEOUT_MS);
+    if (box) box.blur();
+    cache.myBike = null; render();
+  }
+  // phone photo of the parked bike: shrink it to 640 px so it fits in one small MQTT message (~60 KB)
+  function sendPhoto(id, file) {
+    if (!file || !me || me.role !== "rider") return;
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 640 / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      let q = 0.7, data = c.toDataURL("image/jpeg", q);
+      while (data.length > 200000 && q > 0.3) { q -= 0.15; data = c.toDataURL("image/jpeg", q); }
+      if (send(id, { action: "photo", code: me.code, image: data })) toast("Sending your photo…");
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); toast("Couldn’t read that photo. Try again."); };
+    img.src = url;
+  }
+  // Web NFC (Chrome on Android): read the dock link from the sticker while the page is open.
+  // iPhones read the sticker by themselves and open the link, so they don't need this button
+  async function nfcScan() {
+    try {
+      nfcReader = new NDEFReader();
+      await nfcReader.scan();
+      toast("Hold your phone near the dock’s sticker");
+      nfcReader.onreading = (ev) => {
+        for (const rec of ev.message.records) {
+          if (rec.recordType !== "url") continue;
+          let d = null; try { d = new URL(new TextDecoder().decode(rec.data)).searchParams.get("dock"); } catch {}
+          if (d && DOCKS[d]) { atDock = d; cache.myBike = null; cache.dockList = null; render(); toast(`You’re at ${dockName(d)}`); }
+        }
+      };
+    } catch (er) { toast("NFC didn’t start: " + (er && er.message ? er.message : er)); }
+  }
+  // the NFC card: a real Scan button on Android Chrome, a simulated tap in demo mode, otherwise just an explanation
+  const hasNfc = "NDEFReader" in window;
+  function setNfcCard() {
+    const live = hasNfc || demo, b = $("nfcBtn");
+    b.classList.toggle("live-feat", live); b.classList.toggle("info-feat", !live);
+    if (live) b.removeAttribute("tabindex"); else b.setAttribute("tabindex", "-1");
+    $("nfcGo").classList.toggle("hidden", !live);
+    $("nfcGo").textContent = hasNfc ? "Scan" : "Try it";
+    $("nfcHint").textContent = hasNfc ? "tap Scan, then hold your phone near the dock’s NFC sticker"
+      : demo ? "see what happens when a rider taps their phone on a dock’s sticker"
+      : "hold your phone near the dock’s NFC sticker: this page opens at that dock";
+  }
+  $("nfcBtn").addEventListener("click", () => { if (hasNfc) nfcScan(); else if (demo) tapDemo(); });
+  // the dock camera card: still "Soon" for real, but with simulated docks it plays a demo
+  function setCamCard() {
+    const b = $("camBtn");
+    b.disabled = !demo; b.classList.toggle("live-feat", demo);
+    $("camGo").textContent = demo ? "Try it" : "Soon";
+    $("camHint").textContent = demo ? "see the dock photograph a bike when it’s returned" : "photos on return and on tamper, no phone needed";
+  }
+  $("camBtn").addEventListener("click", () => { if (demo) camDemo(); });
 
-  document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => {
-    view = t.dataset.view;
-    document.querySelectorAll(".tab").forEach((x) => x.setAttribute("aria-selected", x === t));
-    $("view-rider").classList.toggle("hidden", view !== "rider");
-    $("view-operator").classList.toggle("hidden", view !== "operator");
-  }));
+  // a CCTV-style still of a bike in the dock, drawn on a canvas (what the dock's camera would send)
+  function dockSnapshot(id, when) {
+    const c = document.createElement("canvas"); c.width = 640; c.height = 420;
+    const g = c.getContext("2d");
+    const sky = g.createLinearGradient(0, 0, 0, 420); sky.addColorStop(0, "#2b3540"); sky.addColorStop(1, "#151a20");
+    g.fillStyle = sky; g.fillRect(0, 0, 640, 420);
+    g.fillStyle = "#3a414b"; g.fillRect(0, 340, 640, 80);
+    g.fillStyle = "#20262d"; g.strokeStyle = "#5a616b"; g.lineWidth = 4; g.fillRect(470, 90, 90, 252); g.strokeRect(470, 90, 90, 252);
+    g.fillStyle = "#0e1f1a"; g.fillRect(482, 120, 66, 36); g.fillStyle = "#3cbf9b"; g.font = "bold 15px sans-serif"; g.fillText("LOCKED", 486, 144);
+    g.strokeStyle = "#d9dde2"; g.lineWidth = 9; g.lineCap = "round"; g.lineJoin = "round";
+    const wheel = (x) => { g.beginPath(); g.arc(x, 285, 62, 0, Math.PI * 2); g.stroke(); };
+    wheel(170); wheel(395);
+    g.beginPath(); g.moveTo(170, 285); g.lineTo(240, 195); g.lineTo(350, 195); g.lineTo(395, 285);
+    g.moveTo(240, 195); g.lineTo(280, 285); g.lineTo(350, 195); g.moveTo(280, 285); g.lineTo(170, 285);
+    g.moveTo(232, 170); g.lineTo(270, 170); g.moveTo(240, 195); g.lineTo(250, 170);
+    g.moveTo(350, 195); g.lineTo(340, 160); g.lineTo(372, 155); g.stroke();
+    g.strokeStyle = "#8a909a"; g.lineWidth = 14; g.beginPath(); g.moveTo(470, 270); g.lineTo(420, 270); g.stroke();
+    g.fillStyle = "rgba(0,0,0,.55)"; g.fillRect(0, 0, 640, 34);
+    g.fillStyle = "#fff"; g.font = "bold 16px monospace";
+    g.fillText(`${dockName(id).toUpperCase()} CAM  ·  ON RETURN`, 14, 23);
+    g.fillText(when.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }), 470, 23);
+    g.fillStyle = "#f07a72"; g.beginPath(); g.arc(626, 17, 6, 0, Math.PI * 2); g.fill();
+    return c.toDataURL("image/jpeg", 0.8);
+  }
+  const camTimers = [];
+  function camDemo() {
+    const ids = allIds();
+    const mine = ids.find((d) => ownerName(d) === me.name);
+    const id = mine || atDock || ids.find((d) => isFree(bays[d])) || ids[0] || "bay2";
+    const stage = $("camStage"), cap = $("camCap"), shot = $("camShot");
+    camTimers.splice(0).forEach(clearTimeout);
+    stage.classList.remove("cam-in", "cam-on"); $("camDemo").classList.remove("cam-flash"); shot.classList.remove("show"); $("camDone").classList.add("hidden");
+    $("camScreen").textContent = "FREE";
+    cap.innerHTML = `A rider rolls their bike into <b>${esc(dockName(id))}</b>…`;
+    $("camDemo").classList.remove("hidden");
+    camTimers.push(setTimeout(() => stage.classList.add("cam-in"), 300));
+    camTimers.push(setTimeout(() => { $("camScreen").textContent = "LOCKED"; stage.classList.add("cam-on"); cap.innerHTML = "Return pressed: the dock locks and its camera turns on."; }, 2100));
+    camTimers.push(setTimeout(() => {
+      const when = new Date(), img = dockSnapshot(id, when);
+      $("camDemo").classList.add("cam-flash");
+      $("camImg").src = img;
+      $("camShotCap").textContent = `${dockName(id)} camera · on return · ${when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+      shot.classList.add("show");
+      cap.innerHTML = mine ? "The photo is saved with your bike. <b>The operator sees it in the Camera column.</b>" : "The photo is saved with the dock. <b>The operator sees it in the Camera column.</b>";
+      $("camDone").classList.remove("hidden");
+      // demo: the operator's Camera column gets it too (only for the rider's own dock, like a real phone photo)
+      if (mine) onPhoto(id, JSON.stringify({ by: `${dockName(id)} camera`, at: when.toISOString(), image: img }));
+    }, 3200));
+  }
+  function closeCamDemo() { camTimers.splice(0).forEach(clearTimeout); $("camDemo").classList.add("hidden"); }
+  $("camClose").addEventListener("click", closeCamDemo);
+  $("camDone").addEventListener("click", closeCamDemo);
 
-  $("dockPicker").addEventListener("click", (e) => {
-    const b = e.target.closest("[data-dock]");
-    if (!b || b.disabled) return;
-    selectedDock = b.dataset.dock; cache.picker = null; renderRider();
-    const first = document.querySelector(".digit"); if (!codeValue()) first.focus();
+  // simulated tap: what a phone does with the dock's sticker (index.html?dock=<id>), played as an animation
+  const tapTimers = [];
+  function tapDemo() {
+    const ids = allIds();
+    const id = atDock || ids.find((d) => isFree(bays[d])) || ids.find((d) => claimPending(d)) || ids[0] || "bay2";
+    const s = bays[id];
+    $("tapScreen").innerHTML = `${esc(dockName(id).toUpperCase())}<small>${esc(s ? status(s).label.toLowerCase() : "")}</small>`;
+    $("tapBannerText").textContent = `Open “${dockName(id)}” in DockLink`;
+    $("tapBanner").dataset.dock = id;
+    const stage = $("tapStage"), cap = $("tapCap"), ban = $("tapBanner");
+    stage.classList.remove("moving", "tapped"); ban.classList.remove("show");
+    tapTimers.splice(0).forEach(clearTimeout);
+    cap.innerHTML = `The rider holds their unlocked phone near <b>${esc(dockName(id))}</b>’s NFC sticker…`;
+    $("tapDemo").classList.remove("hidden");
+    tapTimers.push(setTimeout(() => stage.classList.add("moving"), 300));
+    tapTimers.push(setTimeout(() => { stage.classList.add("tapped"); cap.innerHTML = `The phone reads the sticker: <b>…/index.html?dock=${esc(id)}</b>`; if (navigator.vibrate) navigator.vibrate(40); }, 1800));
+    tapTimers.push(setTimeout(() => { ban.classList.add("show"); cap.innerHTML = "The phone offers to open the link. <b>Tap the banner.</b>"; }, 2900));
+  }
+  function closeTapDemo() { tapTimers.splice(0).forEach(clearTimeout); $("tapDemo").classList.add("hidden"); }
+  $("tapClose").addEventListener("click", closeTapDemo);
+  $("tapBanner").addEventListener("click", () => {
+    const id = $("tapBanner").dataset.dock;
+    closeTapDemo();
+    if (id && DOCKS[id]) { atDock = id; cache.myBike = null; cache.dockList = null; render(); toast(`You’re at ${dockName(id)}`); window.scrollTo({ top: 0, behavior: "smooth" }); }
   });
 
-  const digits = Array.from(document.querySelectorAll(".digit"));
-  digits.forEach((d, i) => {
-    d.addEventListener("input", () => {
-      const typed = d.value.replace(/\D/g, "");
-      // Several digits at once (autofill, fast typing): spread them over this box and the next ones.
-      typed.slice(0, 4 - i).split("").forEach((c, j) => (digits[i + j].value = c));
-      if (!typed) d.value = "";
-      const next = Math.min(i + Math.max(typed.length, 0), 3);
-      if (typed && (i + typed.length) <= 3) digits[next].focus(); else if (typed) digits[3].focus();
-      updateUnlockBtn();
-    });
-    d.addEventListener("keydown", (e) => {
-      if (e.key === "Backspace" && !d.value && i > 0) { digits[i - 1].focus(); digits[i - 1].value = ""; updateUnlockBtn(); e.preventDefault(); }
-      if (e.key === "Enter" && !$("unlockBtn").disabled) $("unlockBtn").click();
-    });
-    d.addEventListener("paste", (e) => {
-      const t = (e.clipboardData.getData("text") || "").replace(/\D/g, "").slice(0, 4);
-      if (!t) return;
-      e.preventDefault();
-      t.split("").forEach((c, j) => (digits[j].value = c));
-      digits[Math.min(t.length, 3)].focus(); updateUnlockBtn();
-    });
-  });
-
-  $("unlockBtn").addEventListener("click", () => {
-    const id = selectedDock, code = codeValue();
-    if (!id || !/^\d{4}$/.test(code)) return;
-    if (!send(id, { action: "unlock", code })) return;
+  function unlockMine(id) {
+    if (!me || me.role !== "rider") return;
+    if (ownerName(id) !== me.name) { showResult("bad", "That isn’t your bike", "You can only unlock the dock holding your own bike.", "Back"); return; }
+    if (!send(id, { action: "unlock", code: me.code })) return;
     showResult("wait", "Unlocking…", `Talking to ${dockName(id)}. This takes a few seconds.`);
     pendingUnlock = { id, timer: setTimeout(() => {
       pendingUnlock = null;
-      showResult("bad", "The dock didn't answer", "Please try again in a moment. If it keeps happening, try another dock.", "Try again");
+      showResult("bad", "The dock didn't answer", "Please try again in a moment.", "Back");
     }, REPLY_TIMEOUT_MS) };
+  }
+
+  // ---------- events ----------
+  $("signinForm").addEventListener("submit", signIn);
+  $("signoutBtn").addEventListener("click", signOut);
+  $("demoMode").addEventListener("change", updateKeyField);
+  document.querySelectorAll(".role-switch button").forEach((b) => b.addEventListener("click", () => setRole(b.dataset.role)));
+  document.querySelectorAll(".acct").forEach((b) => b.addEventListener("click", () => {
+    const a = accountOf(b.dataset.fill);
+    $("email").value = a.email; $("pw").value = a.pw; setRole(a.role);
+    $("signinError").classList.add("hidden");
+  }));
+
+  $("view-rider").addEventListener("click", (e) => {
+    const c = e.target.closest("[data-claim]"); if (c && !c.disabled) claim(c.dataset.claim);
+    const sc = e.target.closest("[data-showcode]"); if (sc) send(sc.dataset.showcode, { action: "show_code" });
+    const dr = e.target.closest("[data-demoreturn]"); if (dr && demo) demoReturn(dr.dataset.demoreturn);
+    if (e.target.closest("[data-leavedock]")) {
+      atDock = null; cache.myBike = null; cache.dockList = null; render();
+      try { history.replaceState(null, "", location.pathname); } catch {}
+    }
+    const u = e.target.closest("[data-unlock]"); if (u && !u.disabled) unlockMine(u.dataset.unlock);
+    const rc = e.target.closest("[data-riderclear]");
+    if (rc && !rc.disabled && me && me.role === "rider") {
+      const id = rc.dataset.riderclear;
+      if (ownerName(id) !== me.name) { toast("You can only clear the alarm at your own dock."); return; }
+      if (!confirm(`Clear the alarm at ${dockName(id)}? Only do this if you moved your own bike.`)) return;
+      clearing.add(id); cache.myBike = null; render();
+      if (!send(id, { action: "clear_alarm", code: me.code })) { stopClearing(id); cache.myBike = null; render(); return; }
+      addFeed(`${me.name} cleared the alarm at their own dock, ${dockName(id)}.`);
+      clearTimers[id] = setTimeout(() => {
+        stopClearing(id); cache.myBike = null;
+        toast(`${dockName(id)} didn't answer. Please try again.`); render();
+      }, REPLY_TIMEOUT_MS);
+    }
+  });
+  $("view-rider").addEventListener("change", (e) => {
+    const f = e.target.closest("[data-photo]");
+    if (f && f.files && f.files[0]) sendPhoto(f.dataset.photo, f.files[0]);
+  });
+  $("photoView").addEventListener("click", () => $("photoView").classList.add("hidden"));
+  $("view-rider").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.dataset && e.target.dataset.claimcode) claim(e.target.dataset.claimcode);
+  });
+
+  $("view-operator").addEventListener("change", (e) => {
+    const sel = e.target.closest("[data-owner]");
+    if (!sel || !me || me.role !== "operator") return;
+    // the server owns this: ask it, and the table updates from its next state
+    send(sel.dataset.owner, { action: "assign", operator: me.code, rider: sel.value });
   });
 
   $("view-operator").addEventListener("click", (e) => {
@@ -716,7 +1208,7 @@
     if (c) {
       const id = c.dataset.clear;
       clearing.add(id); renderOperator();
-      if (!send(id, { action: "clear_alarm" })) { stopClearing(id); renderOperator(); }
+      if (!send(id, { action: "clear_alarm", code: me.code })) { stopClearing(id); renderOperator(); }
       else clearTimers[id] = setTimeout(() => {
         // no reply from the server: give the button back so the operator can try again
         stopClearing(id);
@@ -725,11 +1217,29 @@
         renderOperator();
       }, REPLY_TIMEOUT_MS);
     }
+    const u = e.target.closest("[data-opunlock]");
+    if (u && !u.disabled && me && me.role === "operator") {
+      const id = u.dataset.opunlock, who = ownerName(id);
+      if (!confirm(`Unlock ${dockName(id)}${who ? ` and release ${who}’s bike` : ""}? Use this only for support or maintenance.`)) return;
+      if (send(id, { action: "unlock", code: me.code })) {   // the operator code: the server lets it release any dock
+        addFeed(`Operator unlocked ${dockName(id)}${who ? ` (${who}’s bike)` : ""}.`);
+        opUnlocking[id] = setTimeout(() => { delete opUnlocking[id]; cache.rowsKey = null; toast(`${dockName(id)} didn't answer. Please try again.`); renderOperator(); }, REPLY_TIMEOUT_MS);
+        cache.rowsKey = null; renderOperator();
+      }
+    }
+    const v = e.target.closest("[data-viewphoto]");
+    if (v && photos[v.dataset.viewphoto]) {
+      const p = photos[v.dataset.viewphoto];
+      $("photoViewImg").src = p.image;
+      $("photoViewCap").textContent = `${dockName(v.dataset.viewphoto)} · taken by ${p.by} · ${ago(p.at).toLowerCase()} · tap to close`;
+      $("photoView").classList.remove("hidden");
+    }
     const s = e.target.closest("[data-sim]");
     if (s) simulate(s.dataset.sim);
   });
 
-  setInterval(renderOperator, 5000);   // keeps "last check-in" and offline detection current
+  setInterval(() => { if (me) render(); }, 5000);   // keeps "last check-in" and offline detection current
+  updateKeyField();
 })();
 </script>
 </body>

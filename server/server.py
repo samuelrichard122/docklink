@@ -5,10 +5,16 @@
 #   - dashboard asks to unlock: {"action":"unlock","code":"4821"} on dock/<id>/request
 #       -> check the code + the bay, then send {"cmd":"UNLOCK"} to the bay and answer on dock/<id>/reply
 #   - bay says REMOVED  -> that rider's trip starts
-#   - bay says RETURN   -> the oldest trip in progress ends, and the bay gets {"cmd":"LOCK"}
+#   - bay says RETURN   -> the bay gets {"cmd":"LOCK"} and a 4-digit claim code on its screen ({"cmd":"MSG","text":"CODE 4827"})
+#   - dashboard claims: {"action":"claim","code":"<code on the screen>","rider":"<rider's trip code>"}
+#       -> right code within CLAIM_WINDOW_S: that rider now owns the dock, and their trip in progress (if any) ends.
+#          only the owner's trip code (or the operator code) can unlock that dock or clear its alarm.
+#          nobody claims in time -> the oldest trip in progress ends, like before, and the dock has no owner
+#   - dashboard asks {"action":"show_code"} -> the claim code goes back on the screen
+#   - operator: {"action":"assign","operator":"7777","rider":"<trip code or empty>"} sets or clears a dock's owner
 #   - bay says RELOCK_TIMEOUT -> the rider never took it, the trip is cancelled (code free again)
 #   - bay says TAMPER   -> alarm flag on for the dashboard + a message on the bay's oled
-#   - dashboard asks {"action":"clear_alarm"} -> bay gets {"cmd":"ALARM_OFF"}
+#   - dashboard asks {"action":"clear_alarm","code":"<owner's or operator code>"} -> bay gets {"cmd":"ALARM_OFF"}
 #   - no message from a bay for 60 s -> offline
 #   - battery under 3.4 V -> low battery (under 1.5 V means no battery plugged in, NOT low)
 #   - after every change: a retained dock/<id>/state for the dashboard
@@ -21,6 +27,7 @@
 
 import json
 import os
+import secrets
 import sys
 import time
 from datetime import datetime, timezone
@@ -64,13 +71,21 @@ CLIENT_ID = "docklink-server"   # fixed on purpose, see "only ONE copy" at the t
 # a bay id that isn't in this list still works if it shows up, it just isn't watched before it talks
 KNOWN_BAYS = ["bay1", "bay2"]
 
-# valid rider codes: code -> rider name (the name only shows up in the logs)
+# valid rider codes: code -> rider name. the name shows up in the logs and, as a dock's owner, in its state for
+# the dashboard (the code itself is never published). the dashboard's demo accounts are Alex (4821) and Sam (1234)
 TRIP_CODES = {
-    "4821": "rider A",
-    "1234": "rider B",
-    "7777": "rider C",
+    "4821": "Alex",
+    "1234": "Sam",
     "2580": "rider D",
 }
+# operator codes: may unlock any dock, clear any alarm and assign owners. never start a trip
+OPERATOR_CODES = {
+    "7777": "operator",
+}
+
+CLAIM_WINDOW_S = 120      # after a RETURN, the rider has this long to type the code from the dock's screen
+CLAIM_MAX_TRIES = 5       # wrong codes allowed per claim before it's locked (10 000 codes, 5 guesses)
+PHOTO_MAX_CHARS = 300_000 # a parking photo (base64 jpeg) above this is refused. the dashboard sends about 60 KB
 
 OFFLINE_AFTER_S = 60      # no message from a bay for this long -> offline (bays send a heartbeat every 30 s)
 LOW_BATTERY_V = 3.4       # below this = low battery
@@ -93,6 +108,9 @@ def new_bay():
         "alarm_told": False,    # did we already alert the operator about the current alarm?
         "heard_at": None,       # None = never heard from it since the server started
         "last_seen": None,      # same moment as heard_at, but as text for the dashboard ("2026-11-22T16:34:40Z")
+        "owner": None,          # trip code of the rider who claimed the vehicle in this dock (None = nobody)
+        "claim": None,          # waiting claim after a RETURN: {"code": "4827", "expires": time, "tries": 0}
+        "photo": False,         # is there a retained photo on dock/<id>/photo? (taken by the owner's phone)
     }
 
 
@@ -151,8 +169,20 @@ def publish_state(bay_id):
         "low_battery": low,
         "alarm": b["alarm"],
         "last_seen": b["last_seen"],
+        "owner": TRIP_CODES.get(b["owner"]) if b["owner"] else None,   # the owner's NAME, never their code
+        "claim_pending": b["claim"] is not None,
     }
     client.publish(f"dock/{bay_id}/state", json.dumps(state), qos=1, retain=True)
+
+
+def clear_photo(bay_id):
+    # the parking photo belongs to the vehicle in the dock: once it's gone (or has a new owner), delete it.
+    # publishing an empty retained message is how MQTT deletes a retained one
+    b = bays.get(bay_id)
+    if b is not None and b["photo"]:
+        client.publish(f"dock/{bay_id}/photo", b"", qos=1, retain=True)
+        b["photo"] = False
+        log(f"{bay_id} parking photo cleared")
 
 
 def mark_heard(bay_id):
@@ -176,9 +206,18 @@ def on_status(bay_id, data):
     b = mark_heard(bay_id)
     old_low, _ = battery_flags(b["battery_v"])
 
+    prev_state = b["state"]
     b["state"] = data.get("state", b["state"])   # .get(key, default) = the value, or the default if it's missing
     b["occupied"] = bool(data.get("occupied", b["occupied"]))
     b["battery_v"] = data.get("battery_v", b["battery_v"])
+
+    # a dock that just became empty belongs to nobody: forget its owner and any claim still waiting.
+    # only on the change: a heartbeat sent just before the bay applied the LOCK still says AVAILABLE,
+    # and must not wipe the claim that RETURN just started
+    if b["state"] == "AVAILABLE" and prev_state != "AVAILABLE" and (b["owner"] or b["claim"]):
+        b["owner"] = None
+        b["claim"] = None
+        clear_photo(bay_id)
 
     # the alarm flag follows the bay: ALARM state = alarm on, any other state = alarm over
     b["alarm"] = (b["state"] == "ALARM")
@@ -209,22 +248,19 @@ def on_event(bay_id, data):
             trips[code]["since"] = time.time()
             log(f"trip started: {trips[code]['rider']} (code {code}) took the vehicle from {bay_id}")
         else:
-            log(f"{bay_id} says REMOVED but nobody unlocked it from the server (manual unlock?)")
+            log(f"{bay_id} says REMOVED but nobody unlocked it from the server (manual or operator unlock?)")
+        b["owner"] = None   # the vehicle left the dock
+        b["claim"] = None
+        clear_photo(bay_id)
+        publish_state(bay_id)
 
     elif event == "RETURN":
-        # a vehicle came back and the rider pressed the button. the event doesn't say who it is, so we
-        # end the OLDEST trip in progress (decision (a) from our m5 plan: fine for a demo with 1-2 riders,
-        # it's a known limitation for the slides). then lock it in no matter what, the vehicle is docked
-        riding = [(t["since"], c) for c, t in trips.items() if t["status"] == "riding"]
-        if riding:
-            _, code = min(riding)   # min of (time, code) pairs = the oldest trip
-            t = trips.pop(code)     # pop = remove it from the dict and give it back
-            minutes = (time.time() - t["since"]) / 60
-            log(f"trip ended: {t['rider']} (code {code}) returned at {bay_id} after {minutes:.1f} min")
-        else:
-            log(f"{bay_id} got a RETURN with no trip in progress, locking it anyway")
+        # a vehicle came back and the rider pressed the button. the event doesn't say who it is, so the
+        # dock shows a claim code and the rider proves they're standing there by typing it into the app
+        # (see "claim" in on_request). lock it in no matter what, the vehicle is docked
         send_cmd(bay_id, {"cmd": "LOCK"})
-        send_cmd(bay_id, {"cmd": "MSG", "text": "trip ended, thanks!"})   # 19 chars, the oled fits 21
+        start_claim(bay_id)
+        publish_state(bay_id)
 
     elif event == "RELOCK_TIMEOUT":
         # unlocked but nobody took the vehicle within 30 s, the bay locked itself again.
@@ -260,13 +296,76 @@ def on_request(bay_id, data):
             log(f"unlock {bay_id} with code {code!r} refused: {reason}")
             reply(bay_id, {"action": "unlock", "ok": False, "reason": reason})
             return
-        trips[code] = {"bay": bay_id, "rider": TRIP_CODES[code], "status": "unlocking", "since": time.time()}
-        log(f"unlock {bay_id} for {TRIP_CODES[code]} (code {code})")
+        if code in OPERATOR_CODES:
+            log(f"unlock {bay_id} by the operator (no trip)")   # a support release, not a ride
+        else:
+            trips[code] = {"bay": bay_id, "rider": TRIP_CODES[code], "status": "unlocking", "since": time.time()}
+            log(f"unlock {bay_id} for {TRIP_CODES[code]} (code {code})")
         send_cmd(bay_id, {"cmd": "UNLOCK"})
         reply(bay_id, {"action": "unlock", "ok": True})
 
+    elif action == "claim":
+        screen = str(data.get("code", ""))     # the 4 digits shown on the dock's screen
+        rider = str(data.get("rider", ""))     # the rider's own trip code
+        reason = why_not_claim(bay_id, screen, rider)
+        if reason:
+            log(f"claim {bay_id} by {rider!r} refused: {reason}")
+            reply(bay_id, {"action": "claim", "ok": False, "reason": reason})
+            return
+        b = bays[bay_id]
+        b["owner"] = rider
+        b["claim"] = None
+        name = TRIP_CODES[rider]
+        if rider in trips and trips[rider]["status"] == "riding":
+            t = trips.pop(rider)   # their ride ends here: this is the fix for "RETURN ends the oldest trip"
+            log(f"trip ended: {name} (code {rider}) returned at {bay_id} after {(time.time() - t['since']) / 60:.1f} min")
+        log(f"{bay_id} claimed by {name}: only their code can unlock it now")
+        send_cmd(bay_id, {"cmd": "MSG", "text": f"parked: {name}"[:21]})   # replaces the code on the screen
+        reply(bay_id, {"action": "claim", "ok": True})
+        publish_state(bay_id)
+
+    elif action == "show_code":
+        b = bays.get(bay_id)
+        if b is None or b["claim"] is None:
+            reply(bay_id, {"action": "show_code", "ok": False, "reason": "no claim waiting at this dock"})
+            return
+        send_cmd(bay_id, {"cmd": "MSG", "text": f"CODE {b['claim']['code']}"})
+        reply(bay_id, {"action": "show_code", "ok": True})
+
+    elif action == "assign":
+        # operator override: set (or clear, with an empty rider) who owns the vehicle in this dock
+        b = bays.get(bay_id)
+        op = str(data.get("operator", ""))
+        rider = str(data.get("rider", ""))
+        if op not in OPERATOR_CODES:
+            reason = "operator code required"
+        elif b is None:
+            reason = "unknown bay"
+        elif rider and rider not in TRIP_CODES:
+            reason = "unknown rider"
+        elif rider and any(x["owner"] == rider for i, x in bays.items() if i != bay_id):
+            reason = "this rider already has a vehicle in another dock"
+        else:
+            reason = None
+        if reason:
+            log(f"assign {bay_id} refused: {reason}")
+            reply(bay_id, {"action": "assign", "ok": False, "reason": reason})
+            return
+        if b["owner"] != (rider or None):
+            clear_photo(bay_id)   # a different vehicle owner: the old photo isn't theirs
+        b["owner"] = rider or None
+        b["claim"] = None
+        log(f"operator set the owner of {bay_id} to {TRIP_CODES.get(rider, 'nobody')}")
+        reply(bay_id, {"action": "assign", "ok": True})
+        publish_state(bay_id)
+
     elif action == "clear_alarm":
         b = bays.get(bay_id)
+        who = str(data.get("code", ""))
+        if not (who in OPERATOR_CODES or (b is not None and b["owner"] and who == b["owner"])):
+            log(f"clear alarm on {bay_id} refused: only the owner or an operator can clear it")
+            reply(bay_id, {"action": "clear_alarm", "ok": False, "reason": "only the owner or an operator can clear this alarm"})
+            return
         if b is None or not b["alarm"]:
             # log refusals too, so a "nothing happened" in the dashboard always shows up here (nov 24 lesson)
             log(f"clear alarm on {bay_id} refused: no alarm on this bay")
@@ -276,22 +375,78 @@ def on_request(bay_id, data):
             log(f"clear alarm on {bay_id} refused: bay is offline")
             reply(bay_id, {"action": "clear_alarm", "ok": False, "reason": "bay is offline"})
             return
-        log(f"operator cleared the alarm on {bay_id}")
+        log(f"{'operator' if who in OPERATOR_CODES else TRIP_CODES[who]} cleared the alarm on {bay_id}")
         send_cmd(bay_id, {"cmd": "ALARM_OFF"})
         # the alarm flag goes off when the bay's next status says it's LOCKED again (see on_status)
         reply(bay_id, {"action": "clear_alarm", "ok": True})
+
+    elif action == "photo":
+        # the owner's phone sends a photo of the parked vehicle (a small jpeg as a data: url). we keep it
+        # RETAINED on dock/<id>/photo so the operator sees it even after a reload. stands in for a dock camera
+        b = bays.get(bay_id)
+        who = str(data.get("code", ""))
+        image = data.get("image", "")
+        if b is None or not b["owner"] or who != b["owner"]:
+            reason = "only the rider who parked here can add a photo"
+        elif not isinstance(image, str) or not image.startswith("data:image/jpeg;base64,"):
+            reason = "not a jpeg photo"
+        elif len(image) > PHOTO_MAX_CHARS:
+            reason = "photo too big"
+        else:
+            reason = None
+        if reason:
+            log(f"photo on {bay_id} refused: {reason}")
+            reply(bay_id, {"action": "photo", "ok": False, "reason": reason})
+            return
+        client.publish(f"dock/{bay_id}/photo", json.dumps({"by": TRIP_CODES[who], "at": now_iso(), "image": image}), qos=1, retain=True)
+        b["photo"] = True
+        log(f"{TRIP_CODES[who]} added a parking photo at {bay_id} ({len(image) // 1024} KB)")
+        reply(bay_id, {"action": "photo", "ok": True})
 
     else:
         log(f"request on {bay_id} refused: unknown action {action!r}")
         reply(bay_id, {"action": action, "ok": False, "reason": "unknown action"})
 
 
+def start_claim(bay_id):
+    # new random code for this dock, on its screen until claimed or CLAIM_WINDOW_S runs out.
+    # secrets (not random) because the code is what stops someone else claiming your vehicle
+    code = f"{secrets.randbelow(10000):04d}"
+    bays[bay_id]["claim"] = {"code": code, "expires": time.time() + CLAIM_WINDOW_S, "tries": 0}
+    bays[bay_id]["owner"] = None
+    log(f"{bay_id} waiting for a claim (code on its screen) for {CLAIM_WINDOW_S} s")
+    send_cmd(bay_id, {"cmd": "MSG", "text": f"CODE {code}"})
+
+
+def why_not_claim(bay_id, screen, rider):
+    # every rule for claiming a returned vehicle. returns the reason for the dashboard, or None if it's allowed
+    b = bays.get(bay_id)
+    if rider not in TRIP_CODES:
+        return "unknown rider"
+    if b is None:
+        return "unknown bay"
+    c = b["claim"]
+    if c is None:
+        return "no vehicle waiting to be claimed at this dock"
+    if time.time() > c["expires"]:
+        return "the code expired, ask for it again"
+    if c["tries"] >= CLAIM_MAX_TRIES:
+        return "too many wrong codes, ask an operator"
+    if any(x["owner"] == rider for i, x in bays.items() if i != bay_id):
+        return "you already have a vehicle in another dock"
+    if screen != c["code"]:
+        c["tries"] += 1
+        return "wrong code"
+    return None
+
+
 def why_not_unlock(bay_id, code):
     # every rule for unlocking, in order. returns the reason for the dashboard, or None if it's allowed
     b = bays.get(bay_id)
-    if code not in TRIP_CODES:
+    operator = code in OPERATOR_CODES
+    if code not in TRIP_CODES and not operator:
         return "invalid code"
-    if code in trips:
+    if not operator and code in trips:
         return "this code already has a trip in progress"
     if b is None:
         return "unknown bay"
@@ -307,7 +462,28 @@ def why_not_unlock(bay_id, code):
         return "bay state unknown, wait for its next heartbeat"
     if any(t["bay"] == bay_id and t["status"] == "unlocking" for t in trips.values()):
         return "bay is already being unlocked"
+    if not operator and b["owner"] != code:
+        # only the rider who claimed this vehicle may take it (the operator may always release it)
+        return "this vehicle belongs to another rider" if b["owner"] else "nobody has claimed this vehicle yet"
     return None
+
+
+def check_claims():
+    # called about once a second from the main loop. a claim nobody finished in time expires: the oldest
+    # trip in progress ends (the old behaviour) and the dock stays without an owner until an operator assigns one
+    now = time.time()
+    for bay_id, b in bays.items():
+        if b["claim"] is not None and now > b["claim"]["expires"]:
+            b["claim"] = None
+            riding = [(t["since"], c) for c, t in trips.items() if t["status"] == "riding"]
+            if riding:
+                _, code = min(riding)
+                t = trips.pop(code)
+                log(f"claim at {bay_id} expired: ended the oldest trip ({t['rider']}, code {code})")
+            else:
+                log(f"claim at {bay_id} expired, nobody claimed the vehicle")
+            send_cmd(bay_id, {"cmd": "MSG", "text": "unclaimed: see staff"})   # 20 chars, replaces the code
+            publish_state(bay_id)
 
 
 def check_offline():
@@ -415,6 +591,7 @@ def main():
             sys.exit(0)
 
         check_offline()
+        check_claims()
 
 
 if __name__ == "__main__":   # only run main() when this file is started directly, not when imported
