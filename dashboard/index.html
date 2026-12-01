@@ -240,7 +240,30 @@
   .park-photo { display: block; width: 100%; max-height: 260px; object-fit: cover; border-radius: 12px; margin: 12px 0 0; border: 1px solid var(--line); }
   .photo-cap { font-size: 13px; color: var(--ink-3); margin: 6px 0 0; }
   .soon .live-feat { cursor: pointer; border-style: solid; } .soon .live-feat .sm { color: var(--brand); }
-  .soon .info-feat { cursor: default; border-style: solid; }
+  .soon .info-feat { cursor: default; border-style: solid; pointer-events: none; }
+  /* simulated NFC tap (demo mode): a phone moves to the dock's sticker, then the phone's "open link" banner */
+  .tap-demo { position: fixed; inset: 0; z-index: 60; background: rgba(6,10,14,.88); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 16px; color: #eceef1; }
+  .tap-demo .x { position: absolute; top: 14px; right: 14px; width: 40px; height: 40px; border-radius: 50%; border: 1px solid #3a414b; background: #181c21; color: #eceef1; font-size: 20px; }
+  .tap-stage { position: relative; width: 300px; height: 250px; max-width: 100%; }
+  .td-dock { position: absolute; left: 18px; top: 20px; width: 128px; height: 210px; border-radius: 20px; background: #20262d; border: 2px solid #3a414b; }
+  .td-screen { margin: 14px 12px 0; height: 58px; border-radius: 9px; background: #0e1f1a; border: 1px solid #3cbf9b; color: #3cbf9b; display: grid; place-items: center; text-align: center; font-weight: 700; font-size: 17px; line-height: 1.1; }
+  .td-screen small { display: block; font-size: 10px; font-weight: 500; color: #7fd6bd; }
+  .td-tag { position: absolute; left: 36px; bottom: 26px; width: 56px; height: 56px; border-radius: 12px; border: 2px dashed #3cbf9b; color: #3cbf9b; display: grid; place-items: center; font-size: 11px; font-weight: 700; }
+  .td-wave { position: absolute; left: 64px; bottom: 54px; width: 10px; height: 10px; margin: -5px; border-radius: 50%; border: 2px solid #3cbf9b; opacity: 0; z-index: 2; pointer-events: none; }
+  .tapped .td-wave { animation: tdWave 1.2s ease-out infinite; } .tapped .td-wave.w2 { animation-delay: .4s; }
+  @keyframes tdWave { from { transform: scale(1); opacity: .9; } to { transform: scale(9); opacity: 0; } }
+  .td-phone { position: absolute; right: 6px; top: 34px; width: 92px; height: 176px; border-radius: 20px; background: #101316; border: 3px solid #b4bac3; transition: transform 1.4s cubic-bezier(.45,0,.2,1); }
+  .td-phone::before { content: ""; position: absolute; top: 7px; left: 50%; width: 26px; height: 5px; margin-left: -13px; border-radius: 3px; background: #3a414b; }
+  .td-phone .ps { position: absolute; inset: 20px 8px 14px; border-radius: 10px; background: #181c21; display: grid; place-items: center; color: #7d848e; font-size: 10px; text-align: center; padding: 4px; }
+  .moving .td-phone { transform: translate(-100px, 50px) rotate(-10deg); }
+  .td-cap { text-align: center; font-size: 15px; max-width: 340px; min-height: 3em; margin: 0; color: #b4bac3; }
+  .td-cap b { color: #eceef1; }
+  .td-banner { position: fixed; top: 14px; left: 50%; width: min(360px, calc(100% - 32px)); transform: translate(-50%, -160%); transition: transform .45s cubic-bezier(.2,.9,.3,1.2);
+               display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 18px; background: rgba(40,44,50,.96); color: #eceef1; box-shadow: 0 10px 30px rgba(0,0,0,.4); border: 0; text-align: left; font: inherit; cursor: pointer; }
+  .td-banner.show { transform: translate(-50%, 0); }
+  .td-banner .ic { flex: none; width: 38px; height: 38px; border-radius: 9px; background: #3cbf9b; color: #06231b; display: grid; place-items: center; font-weight: 800; }
+  .td-banner .bt { font-size: 12px; color: #9aa1ab; } .td-banner .bm { font-weight: 600; font-size: 15px; }
+  @media (prefers-reduced-motion: reduce) { .td-phone, .td-banner { transition: none; } .tapped .td-wave { animation: none; opacity: .6; } }
   .thumb { border: 0; padding: 0; background: none; cursor: zoom-in; display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 13px; }
   .thumb img { width: 44px; height: 33px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
   .photo-view { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.8); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; cursor: zoom-out; }
@@ -341,9 +364,9 @@
       <div class="docks" id="dockList"></div>
       <p class="step-label">At the dock</p>
       <div class="soon" id="atDockTools">
-        <button type="button" class="info-feat"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4"/></svg><span><span class="lbl">Scan the dock’s QR code</span><br>point your phone camera at it: this page opens at that dock</span></button>
-        <button type="button" class="info-feat" id="nfcBtn"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg><span><span class="lbl">Tap your phone on the dock</span><br><span id="nfcHint">hold your phone near the dock’s NFC sticker: this page opens at that dock</span></span><span class="sm hidden" id="nfcGo">Scan</span></button>
-        <button type="button" class="info-feat"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3l2-3h6l2 3h3v12H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span><span class="lbl">Photo of your bike when you park</span><br>after you claim it, add a photo: the operator sees it was returned safely</span></button>
+        <button type="button" tabindex="-1" class="info-feat"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4"/></svg><span><span class="lbl">Scan the dock’s QR code</span><br>point your phone camera at it: this page opens at that dock</span></button>
+        <button type="button" tabindex="-1" class="info-feat" id="nfcBtn"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg><span><span class="lbl">Tap your phone on the dock</span><br><span id="nfcHint">hold your phone near the dock’s NFC sticker: this page opens at that dock</span></span><span class="sm hidden" id="nfcGo">Scan</span></button>
+        <button type="button" tabindex="-1" class="info-feat"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3l2-3h6l2 3h3v12H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span><span class="lbl">Photo of your bike when you park</span><br>after you claim it, add a photo: the operator sees it was returned safely</span></button>
       </div>
       <p class="step-label">Coming next</p>
       <div class="soon">
@@ -382,6 +405,16 @@
     </section>
     <details class="tech"><summary>Technical log</summary><pre id="techlog"></pre></details>
   </main>
+  <div class="tap-demo hidden" id="tapDemo" role="dialog" aria-label="NFC tap demo">
+    <button class="x" id="tapClose" aria-label="Close the demo">×</button>
+    <button class="td-banner" id="tapBanner"><span class="ic">D</span><span><span class="bt">NFC tag · now</span><br><span class="bm" id="tapBannerText">Open in DockLink</span></span></button>
+    <div class="tap-stage" id="tapStage">
+      <div class="td-dock"><div class="td-screen" id="tapScreen">FREE</div><div class="td-tag">NFC</div></div>
+      <span class="td-wave"></span><span class="td-wave w2"></span>
+      <div class="td-phone"><div class="ps">Phone<br>unlocked</div></div>
+    </div>
+    <p class="td-cap" id="tapCap"></p>
+  </div>
   <div class="photo-view hidden" id="photoView" role="dialog" aria-label="Parking photo"><img id="photoViewImg" alt=""><p id="photoViewCap"></p></div>
 </div>
 
@@ -762,6 +795,7 @@
     $("demoCtl").classList.toggle("hidden", !demo);
     Object.keys(cache).forEach((k) => delete cache[k]);
     resetRider();
+    setNfcCard();
     if (me.role === "operator") renderOperator();
   }
 
@@ -969,12 +1003,45 @@
       };
     } catch (er) { toast("NFC didn’t start: " + (er && er.message ? er.message : er)); }
   }
-  if ("NDEFReader" in window) {
-    $("nfcBtn").classList.replace("info-feat", "live-feat");
-    $("nfcHint").textContent = "tap Scan, then hold your phone near the dock’s NFC sticker";
-    $("nfcGo").classList.remove("hidden");
-    $("nfcBtn").addEventListener("click", nfcScan);
+  // the NFC card: a real Scan button on Android Chrome, a simulated tap in demo mode, otherwise just an explanation
+  const hasNfc = "NDEFReader" in window;
+  function setNfcCard() {
+    const live = hasNfc || demo, b = $("nfcBtn");
+    b.classList.toggle("live-feat", live); b.classList.toggle("info-feat", !live);
+    if (live) b.removeAttribute("tabindex"); else b.setAttribute("tabindex", "-1");
+    $("nfcGo").classList.toggle("hidden", !live);
+    $("nfcGo").textContent = hasNfc ? "Scan" : "Try it";
+    $("nfcHint").textContent = hasNfc ? "tap Scan, then hold your phone near the dock’s NFC sticker"
+      : demo ? "see what happens when a rider taps their phone on a dock’s sticker"
+      : "hold your phone near the dock’s NFC sticker: this page opens at that dock";
   }
+  $("nfcBtn").addEventListener("click", () => { if (hasNfc) nfcScan(); else if (demo) tapDemo(); });
+
+  // simulated tap: what a phone does with the dock's sticker (index.html?dock=<id>), played as an animation
+  const tapTimers = [];
+  function tapDemo() {
+    const ids = allIds();
+    const id = atDock || ids.find((d) => isFree(bays[d])) || ids.find((d) => claimPending(d)) || ids[0] || "bay2";
+    const s = bays[id];
+    $("tapScreen").innerHTML = `${esc(dockName(id).toUpperCase())}<small>${esc(s ? status(s).label.toLowerCase() : "")}</small>`;
+    $("tapBannerText").textContent = `Open “${dockName(id)}” in DockLink`;
+    $("tapBanner").dataset.dock = id;
+    const stage = $("tapStage"), cap = $("tapCap"), ban = $("tapBanner");
+    stage.classList.remove("moving", "tapped"); ban.classList.remove("show");
+    tapTimers.splice(0).forEach(clearTimeout);
+    cap.innerHTML = `The rider holds their unlocked phone near <b>${esc(dockName(id))}</b>’s NFC sticker…`;
+    $("tapDemo").classList.remove("hidden");
+    tapTimers.push(setTimeout(() => stage.classList.add("moving"), 300));
+    tapTimers.push(setTimeout(() => { stage.classList.add("tapped"); cap.innerHTML = `The phone reads the sticker: <b>…/index.html?dock=${esc(id)}</b>`; if (navigator.vibrate) navigator.vibrate(40); }, 1800));
+    tapTimers.push(setTimeout(() => { ban.classList.add("show"); cap.innerHTML = "The phone offers to open the link. <b>Tap the banner.</b>"; }, 2900));
+  }
+  function closeTapDemo() { tapTimers.splice(0).forEach(clearTimeout); $("tapDemo").classList.add("hidden"); }
+  $("tapClose").addEventListener("click", closeTapDemo);
+  $("tapBanner").addEventListener("click", () => {
+    const id = $("tapBanner").dataset.dock;
+    closeTapDemo();
+    if (id && DOCKS[id]) { atDock = id; cache.myBike = null; cache.dockList = null; render(); toast(`You’re at ${dockName(id)}`); window.scrollTo({ top: 0, behavior: "smooth" }); }
+  });
 
   function unlockMine(id) {
     if (!me || me.role !== "rider") return;
