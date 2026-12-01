@@ -263,6 +263,26 @@
   .td-banner.show { transform: translate(-50%, 0); }
   .td-banner .ic { flex: none; width: 38px; height: 38px; border-radius: 9px; background: #3cbf9b; color: #06231b; display: grid; place-items: center; font-weight: 800; }
   .td-banner .bt { font-size: 12px; color: #9aa1ab; } .td-banner .bm { font-weight: 600; font-size: 15px; }
+  /* simulated dock camera: a bike rolls in, the dock's camera flashes, the photo appears */
+  .cam-stage { position: relative; width: 320px; height: 230px; max-width: 100%; overflow: hidden; }
+  .cs-ground { position: absolute; left: 0; right: 0; bottom: 18px; height: 3px; background: #2a3038; border-radius: 2px; }
+  .cs-dock { position: absolute; right: 30px; bottom: 21px; width: 70px; height: 190px; border-radius: 16px 16px 6px 6px; background: #20262d; border: 2px solid #3a414b; }
+  .cs-lens { position: absolute; top: 12px; left: 50%; width: 26px; height: 26px; margin-left: -13px; border-radius: 50%; background: #101316; border: 3px solid #8a909a; }
+  .cs-lens::after { content: ""; position: absolute; inset: 5px; border-radius: 50%; background: #1c2840; box-shadow: inset 0 0 0 2px #84a8f0; }
+  .cs-rec { position: absolute; top: 8px; right: 8px; width: 7px; height: 7px; border-radius: 50%; background: #f07a72; opacity: 0; }
+  .cam-on .cs-rec { animation: csBlink .8s steps(2) infinite; }
+  @keyframes csBlink { 50% { opacity: 1; } }
+  .cs-screen { position: absolute; top: 52px; left: 8px; right: 8px; height: 34px; border-radius: 6px; background: #0e1f1a; border: 1px solid #3cbf9b; color: #3cbf9b; font-size: 11px; font-weight: 700; display: grid; place-items: center; }
+  .cs-bike { position: absolute; left: 0; bottom: 21px; width: 150px; height: 92px; transform: translateX(-180px); transition: transform 1.6s cubic-bezier(.3,.1,.2,1); }
+  .cam-in .cs-bike { transform: translateX(110px); }
+  .cs-flash { position: fixed; inset: 0; background: #fff; opacity: 0; pointer-events: none; z-index: 70; }
+  .cam-flash .cs-flash { animation: csFlash .5s ease-out; }
+  @keyframes csFlash { 0% { opacity: .9; } 100% { opacity: 0; } }
+  .cs-shot { width: min(300px, 100%); background: #eceef1; color: #15191f; padding: 8px 8px 10px; border-radius: 10px; box-shadow: 0 12px 30px rgba(0,0,0,.45); transform: rotate(-2deg) scale(.9); opacity: 0; transition: all .5s ease; }
+  .cs-shot.show { opacity: 1; transform: rotate(-2deg) scale(1); }
+  .cs-shot img { display: block; width: 100%; border-radius: 6px; } .cs-shot p { margin: 6px 2px 0; font-size: 13px; font-weight: 600; }
+  .cam-demo .btn { margin-top: 4px; }
+  @media (prefers-reduced-motion: reduce) { .cs-bike, .cs-shot { transition: none; } .cam-flash .cs-flash { animation: none; } }
   @media (prefers-reduced-motion: reduce) { .td-phone, .td-banner { transition: none; } .tapped .td-wave { animation: none; opacity: .6; } }
   .thumb { border: 0; padding: 0; background: none; cursor: zoom-in; display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 13px; }
   .thumb img { width: 44px; height: 33px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
@@ -360,17 +380,15 @@
       <p class="sub">Return your bike at any free dock, then enter the code on that dock’s screen. Only you can unlock it after that.</p>
       <div id="myBike"></div>
       <p class="mycode" id="myCode"></p>
-      <p class="step-label">All docks</p>
+      <p class="step-label">Docks for you</p>
       <div class="docks" id="dockList"></div>
       <p class="step-label">At the dock</p>
       <div class="soon" id="atDockTools">
-        <button type="button" tabindex="-1" class="info-feat"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4"/></svg><span><span class="lbl">Scan the dock’s QR code</span><br>point your phone camera at it: this page opens at that dock</span></button>
         <button type="button" tabindex="-1" class="info-feat" id="nfcBtn"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg><span><span class="lbl">Tap your phone on the dock</span><br><span id="nfcHint">hold your phone near the dock’s NFC sticker: this page opens at that dock</span></span><span class="sm hidden" id="nfcGo">Scan</span></button>
-        <button type="button" tabindex="-1" class="info-feat"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3l2-3h6l2 3h3v12H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span><span class="lbl">Photo of your bike when you park</span><br>after you claim it, add a photo: the operator sees it was returned safely</span></button>
       </div>
       <p class="step-label">Coming next</p>
       <div class="soon">
-        <button type="button" disabled><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3l2-3h6l2 3h3v12H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span><span class="lbl">A camera in the dock</span><br>photos on return and on tamper, no phone needed</span><span class="sm">Soon</span></button>
+        <button type="button" disabled id="camBtn"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3l2-3h6l2 3h3v12H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span><span class="lbl">A camera in the dock</span><br><span id="camHint">photos on return and on tamper, no phone needed</span></span><span class="sm" id="camGo">Soon</span></button>
       </div>
     </div>
     <div class="result hidden" id="riderResult"></div>
@@ -414,6 +432,20 @@
       <div class="td-phone"><div class="ps">Phone<br>unlocked</div></div>
     </div>
     <p class="td-cap" id="tapCap"></p>
+  </div>
+  <div class="tap-demo cam-demo hidden" id="camDemo" role="dialog" aria-label="Dock camera demo">
+    <button class="x" id="camClose" aria-label="Close the demo">×</button>
+    <div class="cam-stage" id="camStage">
+      <div class="cs-ground"></div>
+      <svg class="cs-bike" viewBox="0 0 150 92" aria-hidden="true"><g fill="none" stroke="#b4bac3" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="30" cy="62" r="26"/><circle cx="120" cy="62" r="26"/>
+        <path d="M30 62 L58 26 L102 26 L120 62 M58 26 L74 62 L102 26 M74 62 L30 62 M52 16 L66 16 M58 26 L55 16 M102 26 L98 12 L110 10"/></g></svg>
+      <div class="cs-dock"><div class="cs-lens"></div><span class="cs-rec"></span><div class="cs-screen" id="camScreen">FREE</div></div>
+    </div>
+    <p class="td-cap" id="camCap"></p>
+    <div class="cs-shot" id="camShot"><img id="camImg" alt="Photo taken by the dock's camera"><p id="camShotCap"></p></div>
+    <button class="btn btn-primary hidden" id="camDone">Done</button>
+    <div class="cs-flash"></div>
   </div>
   <div class="photo-view hidden" id="photoView" role="dialog" aria-label="Parking photo"><img id="photoViewImg" alt=""><p id="photoViewCap"></p></div>
 </div>
@@ -584,7 +616,10 @@
     if (!typing) setIfChanged($("myBike"), "myBike", card);
     $("myCode").textContent = `Signed in as ${me.email}. Your trip code ${me.code} is sent for you when you claim or unlock.`;
 
-    const list = ids.map((id) => {
+    // privacy: a rider never sees which dock holds another rider's bike. only their own dock,
+    // free docks and docks waiting for a claim (they may have just returned there)
+    const visible = ids.filter((id) => ownerName(id) === me.name || isFree(bays[id]) || claimPending(id));
+    const list = !visible.length ? `<div class="empty-note">No free docks right now. Please check again in a few minutes.</div>` : visible.map((id) => {
       const s = bays[id], st = status(s), owner = ownerName(id);
       let tag, tagCls = "";
       if (owner === me.name) { tag = "Your bike"; tagCls = "me"; }
@@ -796,6 +831,7 @@
     Object.keys(cache).forEach((k) => delete cache[k]);
     resetRider();
     setNfcCard();
+    setCamCard();
     if (me.role === "operator") renderOperator();
   }
 
@@ -1016,6 +1052,67 @@
       : "hold your phone near the dock’s NFC sticker: this page opens at that dock";
   }
   $("nfcBtn").addEventListener("click", () => { if (hasNfc) nfcScan(); else if (demo) tapDemo(); });
+  // the dock camera card: still "Soon" for real, but with simulated docks it plays a demo
+  function setCamCard() {
+    const b = $("camBtn");
+    b.disabled = !demo; b.classList.toggle("live-feat", demo);
+    $("camGo").textContent = demo ? "Try it" : "Soon";
+    $("camHint").textContent = demo ? "see the dock photograph a bike when it’s returned" : "photos on return and on tamper, no phone needed";
+  }
+  $("camBtn").addEventListener("click", () => { if (demo) camDemo(); });
+
+  // a CCTV-style still of a bike in the dock, drawn on a canvas (what the dock's camera would send)
+  function dockSnapshot(id, when) {
+    const c = document.createElement("canvas"); c.width = 640; c.height = 420;
+    const g = c.getContext("2d");
+    const sky = g.createLinearGradient(0, 0, 0, 420); sky.addColorStop(0, "#2b3540"); sky.addColorStop(1, "#151a20");
+    g.fillStyle = sky; g.fillRect(0, 0, 640, 420);
+    g.fillStyle = "#3a414b"; g.fillRect(0, 340, 640, 80);
+    g.fillStyle = "#20262d"; g.strokeStyle = "#5a616b"; g.lineWidth = 4; g.fillRect(470, 90, 90, 252); g.strokeRect(470, 90, 90, 252);
+    g.fillStyle = "#0e1f1a"; g.fillRect(482, 120, 66, 36); g.fillStyle = "#3cbf9b"; g.font = "bold 15px sans-serif"; g.fillText("LOCKED", 486, 144);
+    g.strokeStyle = "#d9dde2"; g.lineWidth = 9; g.lineCap = "round"; g.lineJoin = "round";
+    const wheel = (x) => { g.beginPath(); g.arc(x, 285, 62, 0, Math.PI * 2); g.stroke(); };
+    wheel(170); wheel(395);
+    g.beginPath(); g.moveTo(170, 285); g.lineTo(240, 195); g.lineTo(350, 195); g.lineTo(395, 285);
+    g.moveTo(240, 195); g.lineTo(280, 285); g.lineTo(350, 195); g.moveTo(280, 285); g.lineTo(170, 285);
+    g.moveTo(232, 170); g.lineTo(270, 170); g.moveTo(240, 195); g.lineTo(250, 170);
+    g.moveTo(350, 195); g.lineTo(340, 160); g.lineTo(372, 155); g.stroke();
+    g.strokeStyle = "#8a909a"; g.lineWidth = 14; g.beginPath(); g.moveTo(470, 270); g.lineTo(420, 270); g.stroke();
+    g.fillStyle = "rgba(0,0,0,.55)"; g.fillRect(0, 0, 640, 34);
+    g.fillStyle = "#fff"; g.font = "bold 16px monospace";
+    g.fillText(`${dockName(id).toUpperCase()} CAM  ·  ON RETURN`, 14, 23);
+    g.fillText(when.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }), 470, 23);
+    g.fillStyle = "#f07a72"; g.beginPath(); g.arc(626, 17, 6, 0, Math.PI * 2); g.fill();
+    return c.toDataURL("image/jpeg", 0.8);
+  }
+  const camTimers = [];
+  function camDemo() {
+    const ids = allIds();
+    const mine = ids.find((d) => ownerName(d) === me.name);
+    const id = mine || atDock || ids.find((d) => isFree(bays[d])) || ids[0] || "bay2";
+    const stage = $("camStage"), cap = $("camCap"), shot = $("camShot");
+    camTimers.splice(0).forEach(clearTimeout);
+    stage.classList.remove("cam-in", "cam-on"); $("camDemo").classList.remove("cam-flash"); shot.classList.remove("show"); $("camDone").classList.add("hidden");
+    $("camScreen").textContent = "FREE";
+    cap.innerHTML = `A rider rolls their bike into <b>${esc(dockName(id))}</b>…`;
+    $("camDemo").classList.remove("hidden");
+    camTimers.push(setTimeout(() => stage.classList.add("cam-in"), 300));
+    camTimers.push(setTimeout(() => { $("camScreen").textContent = "LOCKED"; stage.classList.add("cam-on"); cap.innerHTML = "Return pressed: the dock locks and its camera turns on."; }, 2100));
+    camTimers.push(setTimeout(() => {
+      const when = new Date(), img = dockSnapshot(id, when);
+      $("camDemo").classList.add("cam-flash");
+      $("camImg").src = img;
+      $("camShotCap").textContent = `${dockName(id)} camera · on return · ${when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+      shot.classList.add("show");
+      cap.innerHTML = mine ? "The photo is saved with your bike. <b>The operator sees it in the Camera column.</b>" : "The photo is saved with the dock. <b>The operator sees it in the Camera column.</b>";
+      $("camDone").classList.remove("hidden");
+      // demo: the operator's Camera column gets it too (only for the rider's own dock, like a real phone photo)
+      if (mine) onPhoto(id, JSON.stringify({ by: `${dockName(id)} camera`, at: when.toISOString(), image: img }));
+    }, 3200));
+  }
+  function closeCamDemo() { camTimers.splice(0).forEach(clearTimeout); $("camDemo").classList.add("hidden"); }
+  $("camClose").addEventListener("click", closeCamDemo);
+  $("camDone").addEventListener("click", closeCamDemo);
 
   // simulated tap: what a phone does with the dock's sticker (index.html?dock=<id>), played as an animation
   const tapTimers = [];
