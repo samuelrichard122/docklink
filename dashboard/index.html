@@ -380,7 +380,7 @@
       <p class="sub">Return your bike at any free dock, then enter the code on that dock’s screen. Only you can unlock it after that.</p>
       <div id="myBike"></div>
       <p class="mycode" id="myCode"></p>
-      <p class="step-label">Docks for you</p>
+      <p class="step-label" id="dockListLabel">Docks for you</p>
       <div class="docks" id="dockList"></div>
       <p class="step-label">At the dock</p>
       <div class="soon" id="atDockTools">
@@ -618,12 +618,14 @@
 
     // privacy: a rider never sees which dock holds another rider's bike. only their own dock,
     // free docks and docks waiting for a claim (they may have just returned there)
-    const visible = ids.filter((id) => ownerName(id) === me.name || isFree(bays[id]) || claimPending(id));
+    // at a dock (QR / NFC link): only that dock, whatever is in it ("In use" never says whose bike it is)
+    const visible = atDock ? [atDock] : ids.filter((id) => ownerName(id) === me.name || isFree(bays[id]) || claimPending(id));
+    $("dockListLabel").textContent = atDock ? "This dock" : "Docks for you";
     const list = !visible.length ? `<div class="empty-note">No free docks right now. Please check again in a few minutes.</div>` : visible.map((id) => {
       const s = bays[id], st = status(s), owner = ownerName(id);
       let tag, tagCls = "";
       if (owner === me.name) { tag = "Your bike"; tagCls = "me"; }
-      else if (owner) { tag = "Another rider’s bike"; tagCls = "other"; }
+      else if (owner) { tag = "In use"; tagCls = "other"; }
       else if (claimPending(id)) { tag = "Waiting to be claimed"; tagCls = "other"; }
       else if (isFree(s)) tag = "Free";
       else if (canUnlock(s)) { tag = "Unclaimed: ask staff"; tagCls = "other"; }
@@ -633,7 +635,7 @@
         <span><span class="t">${esc(dockName(id))}</span><br><span class="s"><span class="dot ${st.dot}"></span>${esc(st.label)}</span></span>
         <span class="tag ${tagCls}">${esc(tag)}</span></div>`;
     }).join("");
-    setIfChanged($("dockList"), "dockList", list);
+    setIfChanged($("dockList"), "dockList", list + (atDock ? `<button class="linkbtn" data-leavedock>Show all docks</button>` : ""));
   }
 
   function showResult(kind, heading, text, button) {
