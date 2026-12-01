@@ -52,6 +52,11 @@ static void sendStatus() {
   lastHeartbeatMs = millis();   // a status on a state change also counts as the heartbeat
 }
 
+// true when the current server message is a claim code, e.g. "CODE 4827" (see CLAIM_CODE_SHOW_MS)
+static bool isClaimCode() {
+  return serverMsg.startsWith("CODE ");
+}
+
 // show a short message on the bottom line of the oled for 2 s (fsmDraw checks noticeUntilMs)
 static void showNotice(const String& text) {
   notice = text;
@@ -62,6 +67,8 @@ static void showNotice(const String& text) {
 // entry action = what has to happen once, the moment we arrive in a state (move the latch, buzzer, ...)
 static void enterState(BayState next) {
   Serial.printf("[fsm] %s -> %s\n", stateName(state), stateName(next));
+  // a claim code only means something while the vehicle sits locked in this dock: wipe it on the way out
+  if (next != LOCKED && isClaimCode()) msgUntilMs = 0;
   state = next;
   stateEnteredMs = millis();   // restart the "time in this state" timer
 
@@ -218,7 +225,9 @@ void fsmCommand(const String& cmd, const String& arg) {
   } else if (cmd == "MSG") {
     // substring(0, 21) = the first 21 characters, because one oled line fits 21 at text size 1
     serverMsg = arg.substring(0, 21);
-    msgUntilMs = millis() + MSG_SHOW_MS;
+    // a claim code ("CODE 4827") stays up long enough to type it into the app; any other message 5 s.
+    // the next MSG replaces it (the server sends "parked: <name>" once the code is claimed)
+    msgUntilMs = millis() + (isClaimCode() ? CLAIM_CODE_SHOW_MS : MSG_SHOW_MS);
   } else if (cmd == "IR") {
     irDebug = !irDebug;                 // debug: type IR to start/stop live ir readings
     Serial.printf("[fsm] ir debug %s\n", irDebug ? "ON" : "OFF");
@@ -248,8 +257,14 @@ void fsmDraw() {
       else                  line3 = "park here";
       break;
     case LOCKED:
-      big = "OCCUPIED";
-      line3 = accelOk() ? "locked, tamper armed" : "locked (no accel!)";
+      if (isClaimCode() && now < msgUntilMs) {
+        // claim code from the server: big digits so the rider can read them and type them into the app
+        big = serverMsg.substring(5);   // "CODE 4827" -> "4827"
+        line3 = "enter code in app";
+      } else {
+        big = "OCCUPIED";
+        line3 = accelOk() ? "locked, tamper armed" : "locked (no accel!)";
+      }
       break;
     case UNLOCKED: {   // the { } give `left` its own scope, c++ doesn't allow declaring a variable straight in a case
       // seconds left = (window - time spent in this state) / 1000. cast to signed long so it can go negative
@@ -267,7 +282,7 @@ void fsmDraw() {
 
   // bottom line: server message wins, then a local notice, otherwise empty
   String line4 = "";
-  if (now < msgUntilMs)         line4 = serverMsg;
+  if (now < msgUntilMs && !isClaimCode()) line4 = serverMsg;   // a claim code is already drawn big above
   else if (now < noticeUntilMs) line4 = notice;
 
   oledShow(top, big, line3, line4);

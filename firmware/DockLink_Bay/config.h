@@ -100,6 +100,9 @@ const unsigned long TAMPER_REPEAT_MS  = 5000;    // resend TAMPER every 5 s unti
 const unsigned long ALARM_BEEP_MS     = 300;     // alarm beep on/off rhythm
 const unsigned long RETURN_REPLY_MS   = 10000;   // give up waiting for the server's LOCK after 10 s
 const unsigned long MSG_SHOW_MS       = 5000;    // how long a MSG from the server stays on the oled
+const unsigned long CLAIM_CODE_SHOW_MS = 120000; // a claim code ("CODE 4827", sent by the server after a RETURN) stays up
+                                                 // this long, big, so the rider can type it into the app. it goes away
+                                                 // sooner when the server sends the next MSG or the dock leaves LOCKED
 const unsigned long DEBOUNCE_MS       = 200;     // ignore extra button edges within 200 ms of a press
 
 // ---------------- network (m4, bay1 only) ----------------

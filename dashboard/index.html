@@ -7,13 +7,13 @@
 <!--
   DockLink web app (Talar, T4 + T5).
   Sign in as a rider or an operator (demo accounts below, in ACCOUNTS). Sign out returns to the sign-in page.
-  Rider view: park your bike at a free dock, then unlock only YOUR bike (your own trip code is sent; the server decides).
-    If your own dock goes into ALARM, you can clear it yourself (logged); other riders can't.
+  Rider view: return your bike at any free dock, then claim it with the 4-digit code shown on that dock's screen
+    (option B: proves you're standing at that dock). The SERVER records the owner; only the owner's trip code
+    (or the operator's) can unlock that dock or clear its alarm. The dashboard shows the owner the server publishes.
     Docks holding another rider's bike show as occupied, with no unlock button.
   Operator view: fleet overview, dock table (who parked where, an override, and Unlock for support), tamper alerts with "Clear alarm", activity feed.
     An operator unlock sends the owner's trip code when known, otherwise the operator's code (7777).
-  Note: who-parked-where is kept in this browser (localStorage), and the dashboard enforces it. A real deployment would
-  enforce it on the server, with one trip code per rider; listed as future work, together with NFC, QR and the camera.
+  Requests: unlock {code}, claim {code, rider}, show_code, clear_alarm {code}, assign {operator, rider} (see server.py).
   MQTT: wss://<broker>:8084/mqtt as user "dashboard". Subscribes to dock/+/state (retained) and dock/+/reply,
   publishes on dock/<id>/request. The access key (broker password) is typed in at sign-in, never stored in this file.
   "Try the demo" runs with fake docks and no broker.
@@ -225,6 +225,13 @@
                  border: 1px dashed var(--line); background: transparent; color: var(--ink-2); cursor: not-allowed; }
   .soon svg { flex: none; color: var(--brand); }
   .soon .lbl { font-weight: 600; color: var(--ink); } .soon .sm { margin-left: auto; font-size: 12px; font-weight: 700; color: var(--ink-3); text-transform: uppercase; letter-spacing: .05em; }
+  .claim-row { display: flex; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; flex-wrap: wrap; }
+  .claim-row .t { font-weight: 600; } .claim-row .s { font-size: 13px; color: var(--ink-3); }
+  .claim-row input { width: 92px; padding: 9px 10px; font: 600 18px "DM Sans", sans-serif; letter-spacing: .2em; text-align: center; color: var(--ink);
+                     background: var(--bg); border: 1px solid var(--line); border-radius: 10px; margin-left: auto; }
+  .claim-row .err { width: 100%; font-size: 13px; color: var(--red); margin: 0; }
+  .claim-row .linkbtn { font-size: 13px; }
+  .steps-mini { margin: 0 0 14px; padding-left: 20px; color: var(--ink-2); font-size: 15px; }
   .mycode { font-size: 13px; color: var(--ink-3); margin: -18px 0 24px; }
   .ops select { font: inherit; font-size: 14px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
 
@@ -314,7 +321,7 @@
   <main class="rider" id="view-rider">
     <div id="riderForm">
       <h1 id="riderHello">Hi</h1>
-      <p class="sub">Park your bike at a free dock, and unlock it when you’re back. Only you can unlock your bike.</p>
+      <p class="sub">Return your bike at any free dock, then enter the code on that dock’s screen. Only you can unlock it after that.</p>
       <div id="myBike"></div>
       <p class="mycode" id="myCode"></p>
       <p class="step-label">All docks</p>
@@ -378,7 +385,6 @@
   const RIDERS = ACCOUNTS.filter((a) => a.role === "rider");
   const OFFLINE_AFTER_S = 60;
   const REPLY_TIMEOUT_MS = 8000;
-  const PARK_WAIT_MS = 3 * 60 * 1000;   // how long we wait for the return button after "Park here"
   const DEMO_CODES = ["4821", "1234", "7777", "2580"];
 
   // ---------- state ----------
@@ -388,7 +394,6 @@
   let role = "rider";              // role chosen on the sign-in page
   let accessKey = "";              // network key, kept in memory only (never stored)
   let pendingUnlock = null;        // { id, timer }
-  let pendingPark = null;          // { id, email, timer }
   const clearing = new Set();
   // one timer per dock with a clear request waiting for the server's reply. if no reply comes within
   // REPLY_TIMEOUT_MS the button comes back, otherwise one lost reply left it stuck on "Clearing…" until a reload (nov 24)
@@ -407,16 +412,13 @@
   const allIds = () => Array.from(new Set([...Object.keys(DOCKS), ...Object.keys(bays)])).sort();
   const accountOf = (email) => ACCOUNTS.find((a) => a.email === email);
 
-  // ---------- who parked where (kept in this browser; demo and live kept apart) ----------
-  const ownersKey = () => (demo ? "docklink.owners.demo" : "docklink.owners");
-  function loadOwners() { try { return JSON.parse(localStorage.getItem(ownersKey()) || "{}") || {}; } catch { return {}; } }
-  function saveOwners(o) { try { localStorage.setItem(ownersKey(), JSON.stringify(o)); } catch {} }
-  let owners = {};
-  function setOwner(id, email) {
-    if (email) owners[id] = email; else delete owners[id];
-    saveOwners(owners);
-  }
-  const ownerName = (id) => (owners[id] && accountOf(owners[id]) ? accountOf(owners[id]).name : null);
+  // ---------- who parked where: the SERVER decides it (state.owner = the owner's name, never a code) ----------
+  const ownerName = (id) => (bays[id] && bays[id].owner) || null;
+  const claimPending = (id) => !!(bays[id] && bays[id].claim_pending);
+  const accountByName = (n) => ACCOUNTS.find((a) => a.name === n);
+  const claimErr = {};             // dock id -> last claim error, shown under its code box
+  const claiming = {};             // dock id -> timer, for a claim waiting for the server's reply
+  const demoClaims = {};           // demo only: dock id -> { code, tries }. live, the codes only exist on the server
 
   // ---------- helpers ----------
   function tech(msg) {
@@ -484,7 +486,7 @@
 
   function renderRider() {
     const ids = allIds();
-    const myBay = ids.find((id) => owners[id] === me.email);
+    const myBay = ids.find((id) => ownerName(id) === me.name);
     let card;
     if (myBay && bays[myBay] && (bays[myBay].alarm || stateOf(bays[myBay]) === "ALARM")) {
       const busy = clearing.has(myBay);
@@ -498,27 +500,35 @@
         : `This dock is ${st.label.toLowerCase()} right now, so it can’t be unlocked yet.`;
       card = `<div class="card mine"><h2>Your bike is at ${esc(dockName(myBay))}</h2><p>${esc(note)}</p>
         <button class="btn btn-primary btn-block" data-unlock="${esc(myBay)}" ${ok && !pendingUnlock ? "" : "disabled"}>Unlock my bike</button></div>`;
-    } else if (pendingPark && pendingPark.email === me.email) {
-      card = `<div class="card mine"><h2>Parking at ${esc(dockName(pendingPark.id))}</h2>
-        <p>Put your bike in ${esc(dockName(pendingPark.id))} and press the dock’s return button. It locks once the server confirms.</p>
-        <button class="btn btn-ghost btn-block" data-cancelpark="1">Cancel</button></div>`;
     } else {
-      const free = ids.filter((id) => isFree(bays[id]) && !owners[id] && !(pendingPark && pendingPark.id === id));
-      card = `<div class="card"><h2>Park your bike</h2><p>Choose a free dock. Only you will be able to unlock it.</p>
-        <div class="park-list">${free.length ? free.map((id) => `<div class="park-row"><span><span class="t">${esc(dockName(id))}</span><br><span class="s">${esc(DOCKS[id] ? DOCKS[id].where : id)} · free</span></span>
-          <button class="btn btn-primary btn-sm" data-park="${esc(id)}">Park here</button></div>`).join("")
-          : `<div class="empty-note">No free docks right now. Please check again in a few minutes.</div>`}</div></div>`;
+      const waiting = ids.filter((id) => claimPending(id));
+      const free = ids.filter((id) => isFree(bays[id]));
+      const rows = waiting.map((id) => `<div class="claim-row"><span><span class="t">${esc(dockName(id))}</span><br><span class="s">a bike was just returned here</span></span>
+          <input inputmode="numeric" maxlength="4" placeholder="0000" data-claimcode="${esc(id)}" aria-label="Code on ${esc(dockName(id))}’s screen">
+          <button class="btn btn-primary btn-sm" data-claim="${esc(id)}" ${claiming[id] ? "disabled" : ""}>${claiming[id] ? "Checking…" : "Claim"}</button>
+          ${claimErr[id] ? `<p class="err">${esc(claimErr[id])}</p>` : ""}
+          <button class="linkbtn" data-showcode="${esc(id)}">Code gone? Show it again on the dock</button></div>`).join("");
+      const demoBtns = demo ? free.map((id) => `<button class="btn btn-ghost btn-sm" data-demoreturn="${esc(id)}">Demo: return a bike at ${esc(dockName(id))}</button>`).join(" ") : "";
+      card = `<div class="card"><h2>Park your bike</h2>
+        <ol class="steps-mini"><li>Put your bike in a free dock${free.length ? ` (${esc(free.map(dockName).join(", "))})` : ""} and press its return button.</li>
+        <li>The dock’s screen shows a 4-digit code: enter it below within 2 minutes.</li></ol>
+        <div class="park-list">${rows || `<div class="empty-note">${free.length ? "Waiting for you to return your bike at a dock…" : "No free docks right now. Please check again in a few minutes."}</div>`}</div>
+        ${demoBtns ? `<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">${demoBtns}</div>` : ""}</div>`;
     }
-    setIfChanged($("myBike"), "myBike", card);
-    $("myCode").textContent = `Signed in as ${me.email}. Your trip code ${me.code} is sent for you when you unlock.`;
+    // don't rebuild the card while the rider is typing a code into it
+    const typing = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.claimcode;
+    if (!typing) setIfChanged($("myBike"), "myBike", card);
+    $("myCode").textContent = `Signed in as ${me.email}. Your trip code ${me.code} is sent for you when you claim or unlock.`;
 
     const list = ids.map((id) => {
-      const s = bays[id], st = status(s);
-      let tag = "", tagCls = "";
-      if (owners[id] === me.email) { tag = "Your bike"; tagCls = "me"; }
-      else if (canUnlock(s) || stateOf(s) === "UNLOCKED") { tag = "Another rider’s bike"; tagCls = "other"; }
-      else if (isFree(s)) { tag = "Free"; }
-      else { tag = st.label; }
+      const s = bays[id], st = status(s), owner = ownerName(id);
+      let tag, tagCls = "";
+      if (owner === me.name) { tag = "Your bike"; tagCls = "me"; }
+      else if (owner) { tag = "Another rider’s bike"; tagCls = "other"; }
+      else if (claimPending(id)) { tag = "Waiting to be claimed"; tagCls = "other"; }
+      else if (isFree(s)) tag = "Free";
+      else if (canUnlock(s)) { tag = "Unclaimed: ask staff"; tagCls = "other"; }
+      else tag = st.label;
       return `<div class="dock-line"><span class="dock-num">${esc((DOCKS[id] && DOCKS[id].name.replace(/\D/g, "")) || "?")}</span>
         <span><span class="t">${esc(dockName(id))}</span><br><span class="s"><span class="dot ${st.dot}"></span>${esc(st.label)}</span></span>
         <span class="tag ${tagCls}">${esc(tag)}</span></div>`;
@@ -573,7 +583,9 @@
       const batt = !s || b.none ? `<span class="muted">Unknown</span>`
         : b.plugged ? `<span class="batt muted">Plugged in (no battery)</span>`
         : `<span class="batt ${b.low ? "low" : ""}" title="${b.v.toFixed(2)} V"><span class="bar"><i style="width:${b.pct}%"></i></span>${b.pct}%${b.low ? " · Low" : ""}</span>`;
-      const opts = [`<option value="">Nobody</option>`].concat(RIDERS.map((r) => `<option value="${esc(r.email)}" ${owners[id] === r.email ? "selected" : ""}>${esc(r.name)}</option>`)).join("");
+      const owner = ownerName(id);
+      const opts = [`<option value="">${claimPending(id) ? "Waiting for claim" : "Nobody"}</option>`]
+        .concat(RIDERS.map((r) => `<option value="${esc(r.code)}" ${owner === r.name ? "selected" : ""}>${esc(r.name)}</option>`)).join("");
       return `<tr>
         <td><div class="dname">${esc(dockName(id))}</div><div class="dwhere">${esc(where)}</div></td>
         <td data-l="Status"><span class="pill ${st.cls}">${esc(st.label)}</span></td>
@@ -604,22 +616,13 @@
       const a = status(prev).label, b = status(s).label;
       if (a !== b) addFeed(`${dockName(id)} ${phrase(b)}.`);
       if (!prev.low_battery && s.low_battery) addFeed(`${dockName(id)} battery is low.`);
+      if (!prev.claim_pending && s.claim_pending) addFeed(`A bike was returned at ${dockName(id)}: waiting for its rider to claim it.`);
+      if ((prev.owner || null) !== (s.owner || null)) addFeed(s.owner ? `${dockName(id)} now holds ${s.owner}’s bike.` : `${dockName(id)} no longer has an owner.`);
+      if (me && s.owner === me.name && prev.owner !== me.name) toast(`Your bike is parked and locked at ${dockName(id)}`);
     } else {
-      addFeed(`${dockName(id)} connected (${status(s).label.toLowerCase()}).`);
+      addFeed(`${dockName(id)} connected (${status(s).label.toLowerCase()}${s.owner ? ", " + s.owner + "’s bike" : ""}).`);
     }
-    // a bike was returned at the dock someone asked to park at: it's theirs now
-    if (pendingPark && pendingPark.id === id && stateOf(s) === "LOCKED") {
-      const who = accountOf(pendingPark.email);
-      setOwner(id, pendingPark.email);
-      clearTimeout(pendingPark.timer); pendingPark = null;
-      addFeed(`${who ? who.name : "A rider"} parked at ${dockName(id)}.`);
-      if (me && who && me.email === who.email) toast(`Your bike is parked and locked at ${dockName(id)}`);
-    }
-    // the dock is empty again: the bike left, so nobody owns that dock any more
-    if (stateOf(s) === "AVAILABLE" && owners[id]) {
-      addFeed(`${ownerName(id) || "A rider"}’s bike left ${dockName(id)}.`);
-      setOwner(id, null);
-    }
+    if (!s.claim_pending) delete claimErr[id];
     render();
   }
 
@@ -635,6 +638,16 @@
         if (r.ok) showResult("ok", `${dockName(id)} is unlocked`, "Take your bike now. The dock locks again by itself if the bike isn't removed.", "Done");
         else showResult("bad", "We couldn't unlock your bike", riderReason(r.reason), "Back");
       }
+    } else if (r.action === "claim") {
+      clearTimeout(claiming[id]); delete claiming[id];
+      if (r.ok) { delete claimErr[id]; addFeed(`${me ? me.name : "A rider"} claimed the bike at ${dockName(id)}.`); }
+      else claimErr[id] = riderReason(r.reason);
+      cache.myBike = null;
+    } else if (r.action === "show_code") {
+      toast(r.ok ? `The code is back on ${dockName(id)}’s screen` : `No code waiting at ${dockName(id)}`);
+    } else if (r.action === "assign") {
+      toast(r.ok ? `Owner of ${dockName(id)} updated` : `Couldn’t change the owner: ${r.reason || "refused"}`);
+      cache.rowsKey = null;
     } else if (r.action === "clear_alarm") {
       stopClearing(id); cache.myBike = null;
       addFeed(`Alarm at ${dockName(id)} ${r.ok ? "cleared" : "not cleared" + (r.reason ? " (" + r.reason + ")" : "")}.`);
@@ -645,6 +658,13 @@
   function riderReason(reason) {
     const r = (reason || "").toLowerCase();
     // reasons come from why_not_unlock() in server/server.py
+    if (r.includes("wrong code")) return "That’s not the code on the dock’s screen. Check it and try again.";
+    if (r.includes("expired")) return "The code expired. Tap “Show it again on the dock” for a fresh look.";
+    if (r.includes("too many")) return "Too many wrong codes. Please ask an operator for help.";
+    if (r.includes("another dock")) return "You already have a bike parked in another dock.";
+    if (r.includes("waiting to be claimed")) return "No bike is waiting to be claimed at this dock.";
+    if (r.includes("belongs to another rider")) return "That bike belongs to another rider.";
+    if (r.includes("nobody has claimed")) return "Nobody has claimed this bike yet. Please ask an operator.";
     if (r.includes("invalid")) return "Your trip code wasn't recognised by the server. Please contact support.";
     if (r.includes("in progress")) return "Your trip code is already in use for a ride in progress.";
     if (r.includes("empty")) return "There's no bike at this dock right now.";
@@ -710,12 +730,12 @@
     if (wantDemo) {
       if (client) { client.end(true); client = null; }
       me = acct;
-      if (!demo) startDemo(); else { owners = loadOwners(); }
+      if (!demo) startDemo();
       enterApp();
       return;
     }
     if (demo) stopDemo();
-    if (client && client.connected) { me = acct; owners = loadOwners(); enterApp(); setLive("on", "Live"); return; }
+    if (client && client.connected) { me = acct; enterApp(); setLive("on", "Live"); return; }
     const key = $("pass").value || accessKey;
     if (!key) { showError("Enter the network access key once to connect to the live docks."); return; }
     connect(key, acct);
@@ -740,7 +760,7 @@
     const giveUp = setTimeout(() => { if (!opened) failSignin("Couldn't reach the DockLink network. Check your internet connection."); }, 12000);
     client.on("connect", () => {
       clearTimeout(giveUp);
-      if (!opened) { opened = true; accessKey = key; $("pass").value = ""; me = acct; owners = loadOwners(); done(); enterApp(); }
+      if (!opened) { opened = true; accessKey = key; $("pass").value = ""; me = acct; done(); enterApp(); }
       setLive("on", "Live");
       client.subscribe(["dock/+/state", "dock/+/reply"], { qos: 1 }, (er) => tech(er ? "Subscribe failed: " + er.message : "Subscribed to dock/+/state, dock/+/reply"));
     });
@@ -768,19 +788,19 @@
     updateKeyField();
   }
 
-  // ---------- demo (simulated server and docks) ----------
+  // ---------- demo (simulated server and docks, same rules as server.py) ----------
+  const demoCode = (code) => ACCOUNTS.find((a) => a.code === code);
   function demoSet(id, patch) {
-    const s = Object.assign({ online: true, alarm: false, low_battery: false, battery_v: 3.95 }, bays[id], patch, { last_seen: new Date().toISOString() });
+    const s = Object.assign({ online: true, alarm: false, low_battery: false, battery_v: 3.95, owner: null, claim_pending: false }, bays[id], patch, { last_seen: new Date().toISOString() });
     onState(id, s);
   }
   function startDemo() {
     demo = true;
     Object.keys(bays).forEach((k) => delete bays[k]);
-    owners = loadOwners();
+    Object.keys(demoClaims).forEach((k) => delete demoClaims[k]);
     setLive("demo", "Demo");
-    // Dock 1 holds Sam's bike, Dock 2 is free for Alex to park in
-    if (!owners.bay1) setOwner("bay1", "sam@docklink.demo");
-    demoSet("bay1", { state: "LOCKED", battery_v: 0.3 });
+    // Dock 1 holds Sam's bike (already claimed), Dock 2 is free
+    demoSet("bay1", { state: "LOCKED", battery_v: 0.3, owner: "Sam" });
     demoSet("bay2", { state: "AVAILABLE", battery_v: 3.95 });
     demoTimer = setInterval(() => {      // heartbeats, like real docks every 30 s
       for (const id of Object.keys(bays)) if (bays[id].online !== false) bays[id].last_seen = new Date().toISOString();
@@ -793,30 +813,58 @@
     Object.keys(bays).forEach((k) => delete bays[k]);
     $("demoStrip").classList.add("hidden"); $("demoCtl").classList.add("hidden");
   }
+  // demo only: someone docks a bike and presses the return button. a real dock would show the code on its screen
+  function demoReturn(id) {
+    const code = String(Math.floor(Math.random() * 10000)).padStart(4, "0");
+    demoClaims[id] = { code, tries: 0 };
+    demoSet(id, { state: "LOCKED", owner: null, claim_pending: true });
+    toast(`Demo: ${dockName(id)}’s screen now shows CODE ${code}`);
+    addFeed(`(demo) ${dockName(id)}’s screen shows CODE ${code}.`);
+  }
   function demoServer(id, req) {
     setTimeout(() => {
-      const s = bays[id];
+      const s = bays[id] || {}, op = req.code === "7777";
       if (req.action === "unlock") {
         let reason = null;
-        if (!DEMO_CODES.includes(req.code)) reason = "invalid code";
-        else if (!isOnline(s)) reason = "bay offline";
-        else if (stateOf(s) === "AVAILABLE") reason = "bay is empty";
+        if (!demoCode(req.code)) reason = "invalid code";
+        else if (!isOnline(s)) reason = "bay is offline";
         else if (s.alarm) reason = "bay is in alarm";
+        else if (stateOf(s) === "AVAILABLE") reason = "bay is empty";
         else if (!canUnlock(s)) reason = "bay is already unlocked";
+        else if (!op && s.owner !== demoCode(req.code).name) reason = s.owner ? "this vehicle belongs to another rider" : "nobody has claimed this vehicle yet";
         onReply(id, { action: "unlock", ok: !reason, reason: reason || undefined });
         if (!reason) {
           demoSet(id, { state: "UNLOCKED" });
-          setTimeout(() => demoSet(id, { state: "AVAILABLE" }), 6000);   // bike taken: the dock is empty
+          setTimeout(() => demoSet(id, { state: "AVAILABLE", owner: null, claim_pending: false }), 6000);   // bike taken: the dock is empty
         }
+      } else if (req.action === "claim") {
+        const c = demoClaims[id], rider = demoCode(req.rider);
+        let reason = null;
+        if (!rider || rider.role !== "rider") reason = "unknown rider";
+        else if (!c) reason = "no vehicle waiting to be claimed at this dock";
+        else if (c.tries >= 5) reason = "too many wrong codes, ask an operator";
+        else if (Object.entries(bays).some(([d, b]) => d !== id && b.owner === rider.name)) reason = "you already have a vehicle in another dock";
+        else if (req.code !== c.code) { c.tries++; reason = "wrong code"; }
+        onReply(id, { action: "claim", ok: !reason, reason: reason || undefined });
+        if (!reason) { delete demoClaims[id]; demoSet(id, { owner: rider.name, claim_pending: false }); }
+      } else if (req.action === "show_code") {
+        onReply(id, { action: "show_code", ok: !!demoClaims[id] });
+        if (demoClaims[id]) toast(`Demo: ${dockName(id)}’s screen shows CODE ${demoClaims[id].code}`);
+      } else if (req.action === "assign") {
+        const rider = req.rider ? demoCode(req.rider) : null;
+        const ok = req.operator === "7777" && !(rider && Object.entries(bays).some(([d, b]) => d !== id && b.owner === rider.name));
+        onReply(id, { action: "assign", ok, reason: ok ? undefined : "this rider already has a vehicle in another dock" });
+        if (ok) { delete demoClaims[id]; demoSet(id, { owner: rider ? rider.name : null, claim_pending: false }); }
       } else if (req.action === "clear_alarm") {
-        onReply(id, { action: "clear_alarm", ok: true });
-        demoSet(id, { state: "LOCKED", alarm: false });
+        const ok = op || (demoCode(req.code) && s.owner === demoCode(req.code).name);
+        onReply(id, { action: "clear_alarm", ok, reason: ok ? undefined : "only the owner or an operator can clear this alarm" });
+        if (ok) demoSet(id, { state: "LOCKED", alarm: false });
       }
-    }, 900);
+    }, 700);
     return true;
   }
   function simulate(kind) {
-    const owned = ["bay2", "bay1"].find((d) => owners[d] && bays[d] && stateOf(bays[d]) === "LOCKED");
+    const owned = ["bay2", "bay1"].find((d) => ownerName(d) && bays[d] && stateOf(bays[d]) === "LOCKED");
     const target = owned || (bays.bay2 && stateOf(bays.bay2) === "LOCKED" ? "bay2" : "bay1");
     if (kind === "tamper") demoSet(target, { state: "ALARM", alarm: true });
     if (kind === "battery") demoSet("bay2", { battery_v: 3.38, low_battery: true });
@@ -827,24 +875,19 @@
     }
   }
 
-  // ---------- rider actions ----------
-  function park(id) {
-    if (!me || me.role !== "rider") return;
-    if (Object.values(owners).includes(me.email)) { toast("You already have a bike parked."); return; }
-    if (!isFree(bays[id]) || owners[id]) { toast(`${dockName(id)} isn’t free any more.`); return; }
-    if (pendingPark) clearTimeout(pendingPark.timer);
-    pendingPark = { id, email: me.email, timer: setTimeout(() => {
-      pendingPark = null; toast("Parking cancelled: the return button wasn’t pressed in time."); render();
-    }, PARK_WAIT_MS) };
-    addFeed(`${me.name} is parking at ${dockName(id)}.`);
-    render();
-    // demo only: the simulated rider puts the bike in and presses the return button
-    if (demo) setTimeout(() => { if (pendingPark && pendingPark.id === id) demoSet(id, { state: "LOCKED" }); }, 2500);
+  // ---------- rider actions (the server checks everything again) ----------
+  function claim(id) {
+    const box = document.querySelector(`[data-claimcode="${id}"]`);
+    const code = (box ? box.value : "").replace(/\D/g, "");
+    if (code.length !== 4) { claimErr[id] = "Enter the 4 digits shown on the dock’s screen."; cache.myBike = null; render(); return; }
+    if (!send(id, { action: "claim", code, rider: me.code })) return;
+    claiming[id] = setTimeout(() => { delete claiming[id]; claimErr[id] = "The server didn’t answer. Please try again."; cache.myBike = null; render(); }, REPLY_TIMEOUT_MS);
+    if (box) box.blur();
+    cache.myBike = null; render();
   }
   function unlockMine(id) {
     if (!me || me.role !== "rider") return;
-    // only the rider who parked here may unlock it, whatever the page shows
-    if (owners[id] !== me.email) { showResult("bad", "That isn’t your bike", "You can only unlock the dock where you parked your own bike.", "Back"); return; }
+    if (ownerName(id) !== me.name) { showResult("bad", "That isn’t your bike", "You can only unlock the dock holding your own bike.", "Back"); return; }
     if (!send(id, { action: "unlock", code: me.code })) return;
     showResult("wait", "Unlocking…", `Talking to ${dockName(id)}. This takes a few seconds.`);
     pendingUnlock = { id, timer: setTimeout(() => {
@@ -865,37 +908,33 @@
   }));
 
   $("view-rider").addEventListener("click", (e) => {
-    const p = e.target.closest("[data-park]"); if (p) park(p.dataset.park);
+    const c = e.target.closest("[data-claim]"); if (c && !c.disabled) claim(c.dataset.claim);
+    const sc = e.target.closest("[data-showcode]"); if (sc) send(sc.dataset.showcode, { action: "show_code" });
+    const dr = e.target.closest("[data-demoreturn]"); if (dr && demo) demoReturn(dr.dataset.demoreturn);
     const u = e.target.closest("[data-unlock]"); if (u && !u.disabled) unlockMine(u.dataset.unlock);
     const rc = e.target.closest("[data-riderclear]");
     if (rc && !rc.disabled && me && me.role === "rider") {
       const id = rc.dataset.riderclear;
-      // only the rider who parked here may clear this dock's alarm
-      if (owners[id] !== me.email) { toast("You can only clear the alarm at your own dock."); return; }
+      if (ownerName(id) !== me.name) { toast("You can only clear the alarm at your own dock."); return; }
       if (!confirm(`Clear the alarm at ${dockName(id)}? Only do this if you moved your own bike.`)) return;
       clearing.add(id); cache.myBike = null; render();
-      if (!send(id, { action: "clear_alarm" })) { stopClearing(id); cache.myBike = null; render(); return; }
+      if (!send(id, { action: "clear_alarm", code: me.code })) { stopClearing(id); cache.myBike = null; render(); return; }
       addFeed(`${me.name} cleared the alarm at their own dock, ${dockName(id)}.`);
       clearTimers[id] = setTimeout(() => {
         stopClearing(id); cache.myBike = null;
         toast(`${dockName(id)} didn't answer. Please try again.`); render();
       }, REPLY_TIMEOUT_MS);
     }
-    if (e.target.closest("[data-cancelpark]") && pendingPark) {
-      clearTimeout(pendingPark.timer); pendingPark = null; addFeed("Parking cancelled."); render();
-    }
+  });
+  $("view-rider").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.dataset && e.target.dataset.claimcode) claim(e.target.dataset.claimcode);
   });
 
   $("view-operator").addEventListener("change", (e) => {
     const sel = e.target.closest("[data-owner]");
-    if (!sel) return;
-    const id = sel.dataset.owner;
-    if (sel.value && Object.entries(owners).some(([d, em]) => em === sel.value && d !== id)) {
-      toast(`${accountOf(sel.value).name} already has a bike at another dock.`); cache.rowsKey = null; renderOperator(); return;
-    }
-    setOwner(id, sel.value || null);
-    addFeed(sel.value ? `Operator set ${dockName(id)} as ${accountOf(sel.value).name}’s bike.` : `Operator cleared who parked at ${dockName(id)}.`);
-    cache.rowsKey = null; renderOperator();
+    if (!sel || !me || me.role !== "operator") return;
+    // the server owns this: ask it, and the table updates from its next state
+    send(sel.dataset.owner, { action: "assign", operator: me.code, rider: sel.value });
   });
 
   $("view-operator").addEventListener("click", (e) => {
@@ -903,7 +942,7 @@
     if (c) {
       const id = c.dataset.clear;
       clearing.add(id); renderOperator();
-      if (!send(id, { action: "clear_alarm" })) { stopClearing(id); renderOperator(); }
+      if (!send(id, { action: "clear_alarm", code: me.code })) { stopClearing(id); renderOperator(); }
       else clearTimers[id] = setTimeout(() => {
         // no reply from the server: give the button back so the operator can try again
         stopClearing(id);
@@ -916,9 +955,7 @@
     if (u && !u.disabled && me && me.role === "operator") {
       const id = u.dataset.opunlock, who = ownerName(id);
       if (!confirm(`Unlock ${dockName(id)}${who ? ` and release ${who}’s bike` : ""}? Use this only for support or maintenance.`)) return;
-      // the server only accepts valid trip codes: use the owner's code when we know who parked here, else the operator's
-      const code = owners[id] && accountOf(owners[id]) ? accountOf(owners[id]).code : me.code;
-      if (send(id, { action: "unlock", code })) {
+      if (send(id, { action: "unlock", code: me.code })) {   // the operator code: the server lets it release any dock
         addFeed(`Operator unlocked ${dockName(id)}${who ? ` (${who}’s bike)` : ""}.`);
         opUnlocking[id] = setTimeout(() => { delete opUnlocking[id]; cache.rowsKey = null; toast(`${dockName(id)} didn't answer. Please try again.`); renderOperator(); }, REPLY_TIMEOUT_MS);
         cache.rowsKey = null; renderOperator();
