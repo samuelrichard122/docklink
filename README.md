@@ -76,6 +76,9 @@ A full rider cycle with the fake bay:
 - Demo accounts: Alex (`alex@docklink.demo`, trip code 4821), Sam (`sam@docklink.demo`, 1234) and the operator (`ops@docklink.demo`, 7777). The page sends the signed-in person's code for them. These are demo accounts held in the page, not real authentication.
 - **Rider**: "Park your bike" (dock it, press return, type the code on the dock's screen), then "Unlock my bike". A rider only sees their own bike as theirs and can clear an alarm on it; refusals from the server are shown as plain sentences.
 - **Operator**: docks online, active alarms, low battery, a table of every dock (state, owner, connection, battery %, last check-in), Unlock for any dock, an owner selector, tamper alerts with Clear alarm, and an activity feed. "Technical log" at the bottom shows the raw MQTT messages.
+- **Dock links, QR and NFC**: `index.html?dock=bay2` opens the rider view at Dock 2. `docks.html` shows a printable QR card per dock and writes the same link to an NFC sticker (Chrome on Android; on iPhone use the NFC Tools app).
+- **Parking photo**: after claiming, a rider can add a photo of the parked bike from their phone (`{"action":"photo","code":"4821","image":"data:image/jpeg;base64,…"}`, about 60 KB). The server keeps it retained on `dock/<id>/photo` for the operator's Camera column and deletes it when the bike leaves. It stands in for a camera in the dock.
+- Hosted copy for phones: https://docklink-two.vercel.app (any network; the access key is still typed at sign-in, never stored in the page).
 - **Use simulated docks** on the sign-in screen runs two simulated docks with the same rules and no broker, with buttons to return a bike at a dock (the toast shows its screen code) and to simulate a tamper, low battery or a dock going offline.
 - To test against the real broker without hardware: run `server.py`, then `fake_bay.py` (see above), and sign in.
 

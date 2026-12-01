@@ -85,6 +85,7 @@ OPERATOR_CODES = {
 
 CLAIM_WINDOW_S = 120      # after a RETURN, the rider has this long to type the code from the dock's screen
 CLAIM_MAX_TRIES = 5       # wrong codes allowed per claim before it's locked (10 000 codes, 5 guesses)
+PHOTO_MAX_CHARS = 300_000 # a parking photo (base64 jpeg) above this is refused. the dashboard sends about 60 KB
 
 OFFLINE_AFTER_S = 60      # no message from a bay for this long -> offline (bays send a heartbeat every 30 s)
 LOW_BATTERY_V = 3.4       # below this = low battery
@@ -109,6 +110,7 @@ def new_bay():
         "last_seen": None,      # same moment as heard_at, but as text for the dashboard ("2026-11-22T16:34:40Z")
         "owner": None,          # trip code of the rider who claimed the vehicle in this dock (None = nobody)
         "claim": None,          # waiting claim after a RETURN: {"code": "4827", "expires": time, "tries": 0}
+        "photo": False,         # is there a retained photo on dock/<id>/photo? (taken by the owner's phone)
     }
 
 
@@ -173,6 +175,16 @@ def publish_state(bay_id):
     client.publish(f"dock/{bay_id}/state", json.dumps(state), qos=1, retain=True)
 
 
+def clear_photo(bay_id):
+    # the parking photo belongs to the vehicle in the dock: once it's gone (or has a new owner), delete it.
+    # publishing an empty retained message is how MQTT deletes a retained one
+    b = bays.get(bay_id)
+    if b is not None and b["photo"]:
+        client.publish(f"dock/{bay_id}/photo", b"", qos=1, retain=True)
+        b["photo"] = False
+        log(f"{bay_id} parking photo cleared")
+
+
 def mark_heard(bay_id):
     # any message from a bay proves it's alive. returns the bay's dict.
     # a bay id we didn't know about gets added on the spot
@@ -205,6 +217,7 @@ def on_status(bay_id, data):
     if b["state"] == "AVAILABLE" and prev_state != "AVAILABLE" and (b["owner"] or b["claim"]):
         b["owner"] = None
         b["claim"] = None
+        clear_photo(bay_id)
 
     # the alarm flag follows the bay: ALARM state = alarm on, any other state = alarm over
     b["alarm"] = (b["state"] == "ALARM")
@@ -238,6 +251,7 @@ def on_event(bay_id, data):
             log(f"{bay_id} says REMOVED but nobody unlocked it from the server (manual or operator unlock?)")
         b["owner"] = None   # the vehicle left the dock
         b["claim"] = None
+        clear_photo(bay_id)
         publish_state(bay_id)
 
     elif event == "RETURN":
@@ -337,6 +351,8 @@ def on_request(bay_id, data):
             log(f"assign {bay_id} refused: {reason}")
             reply(bay_id, {"action": "assign", "ok": False, "reason": reason})
             return
+        if b["owner"] != (rider or None):
+            clear_photo(bay_id)   # a different vehicle owner: the old photo isn't theirs
         b["owner"] = rider or None
         b["claim"] = None
         log(f"operator set the owner of {bay_id} to {TRIP_CODES.get(rider, 'nobody')}")
@@ -363,6 +379,29 @@ def on_request(bay_id, data):
         send_cmd(bay_id, {"cmd": "ALARM_OFF"})
         # the alarm flag goes off when the bay's next status says it's LOCKED again (see on_status)
         reply(bay_id, {"action": "clear_alarm", "ok": True})
+
+    elif action == "photo":
+        # the owner's phone sends a photo of the parked vehicle (a small jpeg as a data: url). we keep it
+        # RETAINED on dock/<id>/photo so the operator sees it even after a reload. stands in for a dock camera
+        b = bays.get(bay_id)
+        who = str(data.get("code", ""))
+        image = data.get("image", "")
+        if b is None or not b["owner"] or who != b["owner"]:
+            reason = "only the rider who parked here can add a photo"
+        elif not isinstance(image, str) or not image.startswith("data:image/jpeg;base64,"):
+            reason = "not a jpeg photo"
+        elif len(image) > PHOTO_MAX_CHARS:
+            reason = "photo too big"
+        else:
+            reason = None
+        if reason:
+            log(f"photo on {bay_id} refused: {reason}")
+            reply(bay_id, {"action": "photo", "ok": False, "reason": reason})
+            return
+        client.publish(f"dock/{bay_id}/photo", json.dumps({"by": TRIP_CODES[who], "at": now_iso(), "image": image}), qos=1, retain=True)
+        b["photo"] = True
+        log(f"{TRIP_CODES[who]} added a parking photo at {bay_id} ({len(image) // 1024} KB)")
+        reply(bay_id, {"action": "photo", "ok": True})
 
     else:
         log(f"request on {bay_id} refused: unknown action {action!r}")

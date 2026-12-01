@@ -13,7 +13,9 @@
     Docks holding another rider's bike show as occupied, with no unlock button.
   Operator view: fleet overview, dock table (who parked where, an override, and Unlock for support), tamper alerts with "Clear alarm", activity feed.
     An operator unlock sends the owner's trip code when known, otherwise the operator's code (7777).
-  Requests: unlock {code}, claim {code, rider}, show_code, clear_alarm {code}, assign {operator, rider} (see server.py).
+  Requests: unlock {code}, claim {code, rider}, show_code, clear_alarm {code}, assign {operator, rider}, photo {code, image} (see server.py).
+  Dock links: index.html?dock=bay2 opens the rider view at that dock. docks.html prints them as QR codes and writes them to NFC stickers.
+  Parking photo: after claiming, the rider can add a photo from their phone; the server keeps it retained on dock/<id>/photo.
   MQTT: wss://<broker>:8084/mqtt as user "dashboard". Subscribes to dock/+/state (retained) and dock/+/reply,
   publishes on dock/<id>/request. The access key (broker password) is typed in at sign-in, never stored in this file.
   "Try the demo" runs with fake docks and no broker.
@@ -232,6 +234,17 @@
   .claim-row .err { width: 100%; font-size: 13px; color: var(--red); margin: 0; }
   .claim-row .linkbtn { font-size: 13px; }
   .steps-mini { margin: 0 0 14px; padding-left: 20px; color: var(--ink-2); font-size: 15px; }
+  .at-dock { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 14px; padding: 10px 12px; border-radius: 12px; background: var(--brand-soft); color: var(--ink); font-size: 15px; }
+  .at-dock b { color: var(--brand); } .at-dock .linkbtn { margin-left: auto; font-size: 13px; }
+  .photo-btn { margin-top: 10px; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; }
+  .park-photo { display: block; width: 100%; max-height: 260px; object-fit: cover; border-radius: 12px; margin: 12px 0 0; border: 1px solid var(--line); }
+  .photo-cap { font-size: 13px; color: var(--ink-3); margin: 6px 0 0; }
+  .soon .live-feat { cursor: pointer; border-style: solid; } .soon .live-feat .sm { color: var(--brand); }
+  .soon .info-feat { cursor: default; border-style: solid; }
+  .thumb { border: 0; padding: 0; background: none; cursor: zoom-in; display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 13px; }
+  .thumb img { width: 44px; height: 33px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
+  .photo-view { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.8); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; cursor: zoom-out; }
+  .photo-view img { max-width: 100%; max-height: 80vh; border-radius: 12px; } .photo-view p { color: #fff; margin: 0; font-size: 14px; }
   .mycode { font-size: 13px; color: var(--ink-3); margin: -18px 0 24px; }
   .ops select { font: inherit; font-size: 14px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
 
@@ -326,11 +339,15 @@
       <p class="mycode" id="myCode"></p>
       <p class="step-label">All docks</p>
       <div class="docks" id="dockList"></div>
+      <p class="step-label">At the dock</p>
+      <div class="soon" id="atDockTools">
+        <button type="button" class="info-feat"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4"/></svg><span><span class="lbl">Scan the dock’s QR code</span><br>point your phone camera at it: this page opens at that dock</span></button>
+        <button type="button" class="info-feat" id="nfcBtn"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg><span><span class="lbl">Tap your phone on the dock</span><br><span id="nfcHint">hold your phone near the dock’s NFC sticker: this page opens at that dock</span></span><span class="sm hidden" id="nfcGo">Scan</span></button>
+        <button type="button" class="info-feat"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3l2-3h6l2 3h3v12H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span><span class="lbl">Photo of your bike when you park</span><br>after you claim it, add a photo: the operator sees it was returned safely</span></button>
+      </div>
       <p class="step-label">Coming next</p>
       <div class="soon">
-        <button type="button" disabled><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg><span><span class="lbl">Tap your phone on the dock</span><br>NFC unlocks your bike, no code needed</span><span class="sm">Soon</span></button>
-        <button type="button" disabled><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4"/></svg><span><span class="lbl">Scan the dock’s QR code</span><br>pick the dock just by scanning it</span><span class="sm">Soon</span></button>
-        <button type="button" disabled><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3l2-3h6l2 3h3v12H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span><span class="lbl">Photo of your bike when you park</span><br>the dock’s camera proves it was returned safely</span><span class="sm">Soon</span></button>
+        <button type="button" disabled><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3l2-3h6l2 3h3v12H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span><span class="lbl">A camera in the dock</span><br>photos on return and on tamper, no phone needed</span><span class="sm">Soon</span></button>
       </div>
     </div>
     <div class="result hidden" id="riderResult"></div>
@@ -343,6 +360,7 @@
         <h1>Overview</h1>
         <p class="sub">Live status of every dock in your network.</p>
       </div>
+      <a class="btn btn-ghost btn-sm" href="docks.html" target="_blank" rel="noopener">Dock QR / NFC tags</a>
       <div class="demo-ctl hidden" id="demoCtl">
         <button class="btn btn-ghost btn-sm" data-sim="tamper">Simulate tamper</button>
         <button class="btn btn-ghost btn-sm" data-sim="battery">Simulate low battery</button>
@@ -364,6 +382,7 @@
     </section>
     <details class="tech"><summary>Technical log</summary><pre id="techlog"></pre></details>
   </main>
+  <div class="photo-view hidden" id="photoView" role="dialog" aria-label="Parking photo"><img id="photoViewImg" alt=""><p id="photoViewCap"></p></div>
 </div>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -394,6 +413,10 @@
   let role = "rider";              // role chosen on the sign-in page
   let accessKey = "";              // network key, kept in memory only (never stored)
   let pendingUnlock = null;        // { id, timer }
+  // dock link: index.html?dock=bay2 (from the dock's QR code or NFC sticker) = "I'm standing at Dock 2"
+  let atDock = (() => { try { const d = new URLSearchParams(location.search).get("dock"); return d && DOCKS[d] ? d : null; } catch { return null; } })();
+  const photos = {};               // dock id -> { by, at, image } from the retained dock/<id>/photo
+  let nfcReader = null;            // kept so the browser doesn't stop the scan
   const clearing = new Set();
   // one timer per dock with a clear request waiting for the server's reply. if no reply comes within
   // REPLY_TIMEOUT_MS the button comes back, otherwise one lost reply left it stuck on "Clearing…" until a reload (nov 24)
@@ -498,18 +521,26 @@
       const note = ok ? "It’s locked and safe. Unlock it when you’re ready to ride."
         : stateOf(s) === "UNLOCKED" ? "It’s unlocked: take your bike now. The dock relocks after 30 s if it isn’t removed."
         : `This dock is ${st.label.toLowerCase()} right now, so it can’t be unlocked yet.`;
+      const ph = photos[myBay];
       card = `<div class="card mine"><h2>Your bike is at ${esc(dockName(myBay))}</h2><p>${esc(note)}</p>
-        <button class="btn btn-primary btn-block" data-unlock="${esc(myBay)}" ${ok && !pendingUnlock ? "" : "disabled"}>Unlock my bike</button></div>`;
+        <button class="btn btn-primary btn-block" data-unlock="${esc(myBay)}" ${ok && !pendingUnlock ? "" : "disabled"}>Unlock my bike</button>
+        ${ph ? `<img class="park-photo" src="${esc(ph.image)}" alt="Photo of your parked bike"><p class="photo-cap">Photo added ${esc(ago(ph.at).toLowerCase())}. The operator can see it.</p>` : ""}
+        ${stateOf(s) === "LOCKED" ? `<label class="btn btn-ghost btn-block photo-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3l2-3h6l2 3h3v12H4z"/><circle cx="12" cy="13" r="3.5"/></svg>${ph ? "Retake the photo" : "Add a photo of your bike"}<input type="file" accept="image/*" capture="environment" data-photo="${esc(myBay)}" hidden></label>` : ""}</div>`;
     } else {
-      const waiting = ids.filter((id) => claimPending(id));
-      const free = ids.filter((id) => isFree(bays[id]));
+      // at a dock (QR / NFC link): only that dock matters
+      const pick = (list) => atDock ? list.filter((id) => id === atDock) : list;
+      const waiting = pick(ids.filter((id) => claimPending(id)));
+      const free = pick(ids.filter((id) => isFree(bays[id])));
       const rows = waiting.map((id) => `<div class="claim-row"><span><span class="t">${esc(dockName(id))}</span><br><span class="s">a bike was just returned here</span></span>
           <input inputmode="numeric" maxlength="4" placeholder="0000" data-claimcode="${esc(id)}" aria-label="Code on ${esc(dockName(id))}’s screen">
           <button class="btn btn-primary btn-sm" data-claim="${esc(id)}" ${claiming[id] ? "disabled" : ""}>${claiming[id] ? "Checking…" : "Claim"}</button>
           ${claimErr[id] ? `<p class="err">${esc(claimErr[id])}</p>` : ""}
           <button class="linkbtn" data-showcode="${esc(id)}">Code gone? Show it again on the dock</button></div>`).join("");
       const demoBtns = demo ? free.map((id) => `<button class="btn btn-ghost btn-sm" data-demoreturn="${esc(id)}">Demo: return a bike at ${esc(dockName(id))}</button>`).join(" ") : "";
-      card = `<div class="card"><h2>Park your bike</h2>
+      const here = atDock ? `<div class="at-dock">You’re at <b>${esc(dockName(atDock))}</b>${bays[atDock] ? ` (${esc(status(bays[atDock]).label.toLowerCase())})` : ""}<button class="linkbtn" data-leavedock>Not here?</button></div>` : "";
+      const busyHere = atDock && !free.length && !waiting.length;
+      card = `<div class="card"><h2>Park your bike</h2>${here}
+        ${busyHere ? `<p class="empty-note">${esc(dockName(atDock))} already holds a bike. Use another dock.</p>` : ""}
         <ol class="steps-mini"><li>Put your bike in a free dock${free.length ? ` (${esc(free.map(dockName).join(", "))})` : ""} and press its return button.</li>
         <li>The dock’s screen shows a 4-digit code: enter it below within 2 minutes.</li></ol>
         <div class="park-list">${rows || `<div class="empty-note">${free.length ? "Waiting for you to return your bike at a dock…" : "No free docks right now. Please check again in a few minutes."}</div>`}</div>
@@ -529,6 +560,7 @@
       else if (isFree(s)) tag = "Free";
       else if (canUnlock(s)) { tag = "Unclaimed: ask staff"; tagCls = "other"; }
       else tag = st.label;
+      if (id === atDock && tag === "Free") tag = "You’re here";
       return `<div class="dock-line"><span class="dock-num">${esc((DOCKS[id] && DOCKS[id].name.replace(/\D/g, "")) || "?")}</span>
         <span><span class="t">${esc(dockName(id))}</span><br><span class="s"><span class="dot ${st.dot}"></span>${esc(st.label)}</span></span>
         <span class="tag ${tagCls}">${esc(tag)}</span></div>`;
@@ -592,7 +624,7 @@
         <td data-l="Parked by"><select data-owner="${esc(id)}" aria-label="Who parked at ${esc(dockName(id))}">${opts}</select></td>
         <td data-l="Connection"><span class="conn"><span class="dot ${on ? "g" : "x"}"></span>${s ? (on ? "Online" : "Offline") : "No data yet"}</span></td>
         <td data-l="Battery">${batt}</td>
-        <td data-l="Camera"><span class="muted">Coming soon</span></td>
+        <td data-l="Camera">${photos[id] ? `<button class="thumb" data-viewphoto="${esc(id)}" aria-label="See the parking photo at ${esc(dockName(id))}"><img src="${esc(photos[id].image)}" alt="">by ${esc(photos[id].by)}</button>` : `<span class="muted">No photo</span>`}</td>
         <td data-l="Last check-in" class="ago" data-seen="${esc(s ? s.last_seen : "")}">${esc(s ? ago(s.last_seen) : "Never")}</td>
         <td data-l="Action">${canUnlock(s) ? `<button class="btn btn-ghost btn-sm" data-opunlock="${esc(id)}" ${opUnlocking[id] ? "disabled" : ""}>${opUnlocking[id] ? "Unlocking…" : "Unlock"}</button>` : `<span class="muted">—</span>`}</td>
       </tr>`;
@@ -626,6 +658,17 @@
     render();
   }
 
+  function onPhoto(id, text) {
+    // an empty retained message = the server deleted the photo (the bike left the dock)
+    if (!text) { if (photos[id]) { delete photos[id]; render(); } return; }
+    let p; try { p = JSON.parse(text); } catch { return; }
+    if (!p || typeof p.image !== "string" || !p.image.startsWith("data:image/jpeg;base64,")) return;
+    const fresh = !photos[id] || photos[id].at !== p.at;
+    photos[id] = p;
+    if (fresh) addFeed(`${p.by || "A rider"} added a parking photo at ${dockName(id)}.`);
+    render();
+  }
+
   function onReply(id, r) {
     if (r.action === "unlock") {
       addFeed(`Unlock request at ${dockName(id)} ${r.ok ? "accepted" : "refused" + (r.reason ? " (" + r.reason + ")" : "")}.`);
@@ -643,6 +686,8 @@
       if (r.ok) { delete claimErr[id]; addFeed(`${me ? me.name : "A rider"} claimed the bike at ${dockName(id)}.`); }
       else claimErr[id] = riderReason(r.reason);
       cache.myBike = null;
+    } else if (r.action === "photo") {
+      toast(r.ok ? "Photo saved. The operator can see it." : `Couldn’t save the photo: ${r.reason || "refused"}`);
     } else if (r.action === "show_code") {
       toast(r.ok ? `The code is back on ${dockName(id)}’s screen` : `No code waiting at ${dockName(id)}`);
     } else if (r.action === "assign") {
@@ -676,9 +721,10 @@
   }
 
   function handleMessage(topic, text) {
-    const m = topic.match(/^dock\/([^/]+)\/(state|reply)$/);
+    const m = topic.match(/^dock\/([^/]+)\/(state|reply|photo)$/);
     if (!m) return;
-    tech(`← ${topic} ${text}`);
+    tech(`← ${topic} ${text.length > 200 ? text.slice(0, 200) + "… (" + Math.round(text.length / 1024) + " KB)" : text}`);
+    if (m[2] === "photo") { onPhoto(m[1], text); return; }
     let data; try { data = JSON.parse(text); } catch { tech("  (not valid JSON, ignored)"); return; }
     if (m[2] === "state") onState(m[1], data); else onReply(m[1], data);
   }
@@ -686,7 +732,7 @@
   // ---------- outgoing ----------
   function send(id, payload) {
     const topic = `dock/${id}/request`, body = JSON.stringify(payload);
-    tech(`→ ${topic} ${body}${demo ? " (demo)" : ""}`);
+    tech(`→ ${topic} ${body.length > 200 ? body.slice(0, 200) + "… (" + Math.round(body.length / 1024) + " KB)" : body}${demo ? " (demo)" : ""}`);
     if (demo) return demoServer(id, payload);
     if (!client || !client.connected) { toast("Not connected. Please wait a moment and try again."); return false; }
     client.publish(topic, body, { qos: 1 });
@@ -762,7 +808,7 @@
       clearTimeout(giveUp);
       if (!opened) { opened = true; accessKey = key; $("pass").value = ""; me = acct; done(); enterApp(); }
       setLive("on", "Live");
-      client.subscribe(["dock/+/state", "dock/+/reply"], { qos: 1 }, (er) => tech(er ? "Subscribe failed: " + er.message : "Subscribed to dock/+/state, dock/+/reply"));
+      client.subscribe(["dock/+/state", "dock/+/reply", "dock/+/photo"], { qos: 1 }, (er) => tech(er ? "Subscribe failed: " + er.message : "Subscribed to dock/+/state, reply, photo"));
     });
     client.on("reconnect", () => opened && setLive("down", "Reconnecting"));
     client.on("offline", () => opened && setLive("down", "Offline"));
@@ -798,6 +844,7 @@
     demo = true;
     Object.keys(bays).forEach((k) => delete bays[k]);
     Object.keys(demoClaims).forEach((k) => delete demoClaims[k]);
+    Object.keys(photos).forEach((k) => delete photos[k]);
     setLive("demo", "Demo");
     // Dock 1 holds Sam's bike (already claimed), Dock 2 is free
     demoSet("bay1", { state: "LOCKED", battery_v: 0.3, owner: "Sam" });
@@ -835,7 +882,7 @@
         onReply(id, { action: "unlock", ok: !reason, reason: reason || undefined });
         if (!reason) {
           demoSet(id, { state: "UNLOCKED" });
-          setTimeout(() => demoSet(id, { state: "AVAILABLE", owner: null, claim_pending: false }), 6000);   // bike taken: the dock is empty
+          setTimeout(() => { onPhoto(id, ""); demoSet(id, { state: "AVAILABLE", owner: null, claim_pending: false }); }, 6000);   // bike taken: the dock is empty
         }
       } else if (req.action === "claim") {
         const c = demoClaims[id], rider = demoCode(req.rider);
@@ -855,6 +902,10 @@
         const ok = req.operator === "7777" && !(rider && Object.entries(bays).some(([d, b]) => d !== id && b.owner === rider.name));
         onReply(id, { action: "assign", ok, reason: ok ? undefined : "this rider already has a vehicle in another dock" });
         if (ok) { delete demoClaims[id]; demoSet(id, { owner: rider ? rider.name : null, claim_pending: false }); }
+      } else if (req.action === "photo") {
+        const who = demoCode(req.code), ok = !!(who && s.owner === who.name);
+        onReply(id, { action: "photo", ok, reason: ok ? undefined : "only the rider who parked here can add a photo" });
+        if (ok) onPhoto(id, JSON.stringify({ by: who.name, at: new Date().toISOString(), image: req.image }));
       } else if (req.action === "clear_alarm") {
         const ok = op || (demoCode(req.code) && s.owner === demoCode(req.code).name);
         onReply(id, { action: "clear_alarm", ok, reason: ok ? undefined : "only the owner or an operator can clear this alarm" });
@@ -885,6 +936,46 @@
     if (box) box.blur();
     cache.myBike = null; render();
   }
+  // phone photo of the parked bike: shrink it to 640 px so it fits in one small MQTT message (~60 KB)
+  function sendPhoto(id, file) {
+    if (!file || !me || me.role !== "rider") return;
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 640 / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      let q = 0.7, data = c.toDataURL("image/jpeg", q);
+      while (data.length > 200000 && q > 0.3) { q -= 0.15; data = c.toDataURL("image/jpeg", q); }
+      if (send(id, { action: "photo", code: me.code, image: data })) toast("Sending your photo…");
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); toast("Couldn’t read that photo. Try again."); };
+    img.src = url;
+  }
+  // Web NFC (Chrome on Android): read the dock link from the sticker while the page is open.
+  // iPhones read the sticker by themselves and open the link, so they don't need this button
+  async function nfcScan() {
+    try {
+      nfcReader = new NDEFReader();
+      await nfcReader.scan();
+      toast("Hold your phone near the dock’s sticker");
+      nfcReader.onreading = (ev) => {
+        for (const rec of ev.message.records) {
+          if (rec.recordType !== "url") continue;
+          let d = null; try { d = new URL(new TextDecoder().decode(rec.data)).searchParams.get("dock"); } catch {}
+          if (d && DOCKS[d]) { atDock = d; cache.myBike = null; cache.dockList = null; render(); toast(`You’re at ${dockName(d)}`); }
+        }
+      };
+    } catch (er) { toast("NFC didn’t start: " + (er && er.message ? er.message : er)); }
+  }
+  if ("NDEFReader" in window) {
+    $("nfcBtn").classList.replace("info-feat", "live-feat");
+    $("nfcHint").textContent = "tap Scan, then hold your phone near the dock’s NFC sticker";
+    $("nfcGo").classList.remove("hidden");
+    $("nfcBtn").addEventListener("click", nfcScan);
+  }
+
   function unlockMine(id) {
     if (!me || me.role !== "rider") return;
     if (ownerName(id) !== me.name) { showResult("bad", "That isn’t your bike", "You can only unlock the dock holding your own bike.", "Back"); return; }
@@ -911,6 +1002,10 @@
     const c = e.target.closest("[data-claim]"); if (c && !c.disabled) claim(c.dataset.claim);
     const sc = e.target.closest("[data-showcode]"); if (sc) send(sc.dataset.showcode, { action: "show_code" });
     const dr = e.target.closest("[data-demoreturn]"); if (dr && demo) demoReturn(dr.dataset.demoreturn);
+    if (e.target.closest("[data-leavedock]")) {
+      atDock = null; cache.myBike = null; cache.dockList = null; render();
+      try { history.replaceState(null, "", location.pathname); } catch {}
+    }
     const u = e.target.closest("[data-unlock]"); if (u && !u.disabled) unlockMine(u.dataset.unlock);
     const rc = e.target.closest("[data-riderclear]");
     if (rc && !rc.disabled && me && me.role === "rider") {
@@ -926,6 +1021,11 @@
       }, REPLY_TIMEOUT_MS);
     }
   });
+  $("view-rider").addEventListener("change", (e) => {
+    const f = e.target.closest("[data-photo]");
+    if (f && f.files && f.files[0]) sendPhoto(f.dataset.photo, f.files[0]);
+  });
+  $("photoView").addEventListener("click", () => $("photoView").classList.add("hidden"));
   $("view-rider").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && e.target.dataset && e.target.dataset.claimcode) claim(e.target.dataset.claimcode);
   });
@@ -960,6 +1060,13 @@
         opUnlocking[id] = setTimeout(() => { delete opUnlocking[id]; cache.rowsKey = null; toast(`${dockName(id)} didn't answer. Please try again.`); renderOperator(); }, REPLY_TIMEOUT_MS);
         cache.rowsKey = null; renderOperator();
       }
+    }
+    const v = e.target.closest("[data-viewphoto]");
+    if (v && photos[v.dataset.viewphoto]) {
+      const p = photos[v.dataset.viewphoto];
+      $("photoViewImg").src = p.image;
+      $("photoViewCap").textContent = `${dockName(v.dataset.viewphoto)} · taken by ${p.by} · ${ago(p.at).toLowerCase()} · tap to close`;
+      $("photoView").classList.remove("hidden");
     }
     const s = e.target.closest("[data-sim]");
     if (s) simulate(s.dataset.sim);

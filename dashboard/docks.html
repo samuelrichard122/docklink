@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DockLink dock tags</title>
+<!--
+  Dock tags (Talar): one QR code and one NFC link per dock. Both hold the same link, index.html?dock=<id>,
+  which opens the rider view at that dock. Print this page and stick each card on its dock;
+  write the same link to an NFC sticker (NTAG213/215) with the button (Chrome on Android) or the NFC Tools app (iPhone).
+  The link is built from where this page is hosted, so it works on the deployed site and on a local server alike.
+-->
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<style>
+  :root {
+    --bg: #f5f4f0; --surface: #ffffff; --ink: #15191f; --ink-2: #4a515c; --ink-3: #868c96; --line: #e4e2dc;
+    --brand: #0d7a63; --brand-ink: #ffffff; --brand-soft: #e3f2ed; --radius: 14px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #101316; --surface: #181c21; --ink: #eceef1; --ink-2: #b4bac3; --ink-3: #7d848e; --line: #2a3038;
+      --brand: #3cbf9b; --brand-ink: #06231b; --brand-soft: #16332b;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #101316; --surface: #181c21; --ink: #eceef1; --ink-2: #b4bac3; --ink-3: #7d848e; --line: #2a3038;
+    --brand: #3cbf9b; --brand-ink: #06231b; --brand-soft: #16332b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 28px 16px 48px; }
+  h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -.01em; }
+  .sub { color: var(--ink-2); margin: 0 0 24px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+  .tag { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; text-align: center; }
+  .tag h2 { margin: 0; font-size: 22px; } .tag .where { color: var(--ink-3); font-size: 14px; margin: 0 0 14px; }
+  .qr { display: inline-block; padding: 12px; background: #fff; border-radius: 12px; }
+  .qr img, .qr canvas { display: block; width: 200px; height: 200px; }
+  .hint { font-size: 14px; color: var(--ink-2); margin: 12px 0; }
+  .url { font: 12px ui-monospace, Menlo, monospace; color: var(--ink-3); word-break: break-all; margin: 0 0 14px; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line);
+         background: transparent; color: var(--ink); font: 600 14px "DM Sans", sans-serif; cursor: pointer; }
+  .btn-primary { background: var(--brand); color: var(--brand-ink); border-color: var(--brand); }
+  .row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  .how { margin-top: 28px; padding: 16px 18px; background: var(--brand-soft); border-radius: var(--radius); font-size: 15px; }
+  .how h3 { margin: 0 0 6px; font-size: 16px; } .how ol { margin: 0; padding-left: 20px; }
+  .status { font-size: 13px; color: var(--brand); min-height: 1.4em; margin: 8px 0 0; }
+  @media print {
+    body { background: #fff; color: #000; } .no-print { display: none !important; }
+    .tag { break-inside: avoid; border-color: #bbb; } .wrap { padding: 0; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Dock tags</h1>
+  <p class="sub">Stick one card on each dock. Scanning the QR code or tapping the NFC sticker opens the rider app at that dock.</p>
+  <div class="grid" id="tags"></div>
+  <div class="row no-print" style="margin-top:20px"><button class="btn" onclick="window.print()">Print the cards</button> <a class="btn" href="index.html">Back to the dashboard</a></div>
+  <div class="how no-print">
+    <h3>Writing an NFC sticker</h3>
+    <ol>
+      <li>Get a blank NFC sticker (NTAG213 or NTAG215).</li>
+      <li><b>Android (Chrome):</b> tap “Write NFC sticker” under a dock, then hold the phone on the sticker.</li>
+      <li><b>iPhone:</b> copy the dock’s link, open the free NFC Tools app, choose Write → Add a record → URL, paste it, and hold the phone on the sticker.</li>
+      <li>Any phone can then read it: iPhones open the link by themselves when unlocked; on Android, NFC must be on.</li>
+    </ol>
+  </div>
+</div>
+<script>
+(() => {
+  const DOCKS = {   // same as DOCKS in index.html
+    bay1: { name: "Dock 1", where: "Main station" },
+    bay2: { name: "Dock 2", where: "Satellite station" },
+  };
+  const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const linkFor = (id) => new URL("index.html?dock=" + encodeURIComponent(id), location.href).href;
+  const canNfc = "NDEFReader" in window;
+  const box = document.getElementById("tags");
+  for (const [id, d] of Object.entries(DOCKS)) {
+    const url = linkFor(id);
+    const el = document.createElement("div");
+    el.className = "tag";
+    el.innerHTML = `<h2>${esc(d.name)}</h2><p class="where">${esc(d.where)}</p>
+      <div class="qr" id="qr-${esc(id)}"></div>
+      <p class="hint">Scan or tap your phone here to park or unlock</p>
+      <p class="url">${esc(url)}</p>
+      <div class="row no-print">
+        <button class="btn" data-copy="${esc(url)}">Copy link</button>
+        ${canNfc ? `<button class="btn btn-primary" data-write="${esc(url)}">Write NFC sticker</button>` : ""}
+      </div>
+      <p class="status no-print" aria-live="polite"></p>`;
+    box.appendChild(el);
+    try {
+      new QRCode(el.querySelector(".qr"), { text: url, width: 400, height: 400, colorDark: "#000000", colorLight: "#ffffff", correctLevel: QRCode.CorrectLevel.M });
+    } catch { el.querySelector(".qr").textContent = "QR library didn't load: use the link below."; }
+  }
+  box.addEventListener("click", async (e) => {
+    const card = e.target.closest(".tag"); if (!card) return;
+    const out = card.querySelector(".status");
+    const c = e.target.closest("[data-copy]");
+    if (c) {
+      try { await navigator.clipboard.writeText(c.dataset.copy); out.textContent = "Link copied."; }
+      catch { out.textContent = "Copy didn't work: select the link above and copy it."; }
+    }
+    const w = e.target.closest("[data-write]");
+    if (w) {
+      try {
+        out.textContent = "Hold the phone on the sticker…";
+        await new NDEFReader().write({ records: [{ recordType: "url", data: w.dataset.write }] });
+        out.textContent = "Done: the sticker now opens this dock.";
+      } catch (er) { out.textContent = "Couldn't write it: " + (er && er.message ? er.message : er); }
+    }
+  });
+})();
+</script>
+</body>
+</html>
