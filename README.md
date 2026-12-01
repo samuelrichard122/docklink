@@ -4,6 +4,52 @@ Smart docking bays for shared e-scooters and bikes. SOEN422 (Embedded Systems) f
 
 The bays report what is happening (vehicle docked, removed, tamper) over MQTT, and a Python server makes every decision (who may unlock, when to lock, alarms). The web dashboard only sends requests to the server; it never commands a bay directly. Topics, JSON payloads, pins and the LoRa packet format are agreed in our Google Doc "DockLink: Milestones and Shared Interfaces". If code and doc disagree, fix one of them so they match.
 
+## The devices
+
+DockLink has two docking bays, a cloud MQTT broker, a server on a laptop, and a web dashboard on phones and laptops. Only bay1 needs Wi-Fi: bay2 talks to bay1 over LoRa radio, and bay1 relays its messages to the broker.
+
+```
+  Rider / operator phone or laptop            Laptop running server.py
+  (dashboard, any network)                    (makes every decision)
+            │ secure WebSockets :8084                │ MQTT over TLS :8883
+            └──────────────►  EMQX cloud broker  ◄───┘
+                                      ▲
+                                      │ MQTT over TLS :8883, over Wi-Fi
+                                      │
+                          bay1: main dock + LoRa gateway
+                                      ▲
+                                      │ LoRa radio, 915 MHz (no Wi-Fi)
+                                      │
+                          bay2: satellite dock
+```
+
+| Device | What it is | What it does | Software |
+|---|---|---|---|
+| **bay1** (Samuel) | TTGO LoRa32 **V1.3** (ESP32 + SX1276 LoRa radio + OLED) on a breadboard | A docking bay **and** the gateway: connects to Wi-Fi and the broker, and relays bay2's LoRa packets to MQTT (and the server's commands back to bay2) | `firmware/DockLink_Bay` built with `BAY_NUMBER 1` (`link.cpp` + `lora_bridge.cpp`); needs `secrets.h` (Wi-Fi + broker password, never committed) |
+| **bay2** (Talar) | TTGO LoRa32 **V1.0** (ESP32 + SX1276 + OLED) on a breadboard, on a USB power bank | A satellite docking bay with no Wi-Fi: everything goes over LoRa to bay1 | `firmware/DockLink_Bay` built with `BAY_NUMBER 2` (`link_lora.cpp`); no secrets needed |
+| **Spare TTGO** (test board) | Any TTGO LoRa32 | Not part of the system. Used to test one side of the LoRa link at a time: pretends to be bay2 (`LoRa_TestSat`), pretends to be the gateway (`LoRa_TestGateway`), or runs the range test (`LoRa_PingPong`) | `firmware/tools/` |
+| **EMQX broker** | EMQX Serverless (cloud, free tier) | Passes MQTT messages between the bays, the server and the dashboard. TLS only | Hosted, nothing to install |
+| **Server laptop** | Any laptop with Python 3.9+ | Runs `server.py`: decides who may unlock, issues claim codes, tracks trips, raises alarms, marks bays offline or low on battery. **Only one copy may run at a time** | `server/server.py` (+ `fake_bay.py` for testing without hardware) |
+| **Phones / laptops** | Any browser | The dashboard: riders claim and unlock their own bike, operators watch every dock. Hosted copy: https://docklink-two.vercel.app | `dashboard/index.html` (+ `docks.html` for the QR / NFC tags) |
+| **Dock tags** (optional) | Printed QR card and/or an NFC sticker (NTAG213/215) on each bay | Scanning or tapping opens the dashboard already at that dock. Passive: no power, no firmware | Made with `dashboard/docks.html` |
+
+### What is on each bay
+
+Both bays run the same firmware and have the same parts; only the board version, a few pins and the power differ.
+
+| Part | Job | bay1 pin | bay2 pin |
+|---|---|---|---|
+| OLED screen (SSD1306, on the board) | Shows FREE / OCCUPIED / UNLOCKED / ALARM, the claim code and server messages | SDA 21, SCL 22 | SDA 4, SCL 15, reset 16 |
+| LoRa radio (SX1276, on the board) + **antenna** | bay2 ↔ bay1 link, 915 MHz, SF7. Screw the antenna on before powering | SCK 5, MISO 19, MOSI 27, CS 18, RST 14, DIO0 26 | same |
+| Servo (latch) | Locks and unlocks the vehicle | 12 | 13 |
+| Return button | The rider presses it after docking | 23 (internal pull-down) | 23 |
+| IR proximity sensor | Detects a vehicle in the dock | 34 (analog) | 34 (analog) |
+| LSM303 accelerometer | Tamper detection: shaking for 1 s raises the alarm | I²C SDA 4, SCL 15 (own bus) | shares the OLED bus, SDA 4, SCL 15 |
+| Buzzer (active) | Alarm sound | 25 | 25 |
+| Battery divider (10k/10k) | Battery voltage for the low-battery warning | 35 | 35 (reads "no battery" on the power bank) |
+
+LoRa packets, ACK and retry rules: `LORA_PROTOCOL.md`. Building and uploading each bay: [Firmware](#firmware).
+
 ## What is where
 
 | Folder | What it is | Runs on |
